@@ -1,0 +1,13 @@
+# Сгенерировано idf.py — машинно-специфично, не публикуется.
+build/
+sdkconfig
+sdkconfig.old
+# Реальные WiFi-креды — см. main/secrets_local.h.example
+main/secrets_local.h
+*.log
+# Реестр известных секретов для scripts/check_binary_secrets.py.
+# Составляется на машине сборщика и НЕ публикуется.
+scripts/secrets_known.txt
+# продукты web/build_page.py (сжатая страница и её ETag).
+web/index.html.gz
+web/index_etag.h

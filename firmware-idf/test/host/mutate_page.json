@@ -1,0 +1,695 @@
+[
+[
+"W1: круг снова запрашивает /api/history",
+"test_page_poll.js",
+"        const statsRaw   = await getJson('/api/stats');\n",
+"        const historyRes = await getJson('/api/history');\n        const statsRaw   = await getJson('/api/stats');\n",
+1
+],
+[
+"W2: нет ранней отрисовки",
+"test_page_poll.js",
+"          step('data (сразу)', updateDataDisplay);\n",
+"",
+1
+],
+[
+"W2: нет перерисовки в конце круга",
+"test_page_poll.js",
+"        step('data', updateDataDisplay);\n",
+"",
+1
+],
+[
+"W2: ранняя отрисовка и при отказе /api/data",
+"test_page_poll.js",
+"          step('data (сразу)', updateDataDisplay);\n        }\n",
+"        }\n        step('data (сразу)', updateDataDisplay);\n",
+1
+],
+[
+"W4 грубая: запрос не делится вовсе",
+"test_page_poll.js",
+"      if (dataInflight && !dataInflight.stale) return dataInflight.p;\n",
+"",
+5
+],
+[
+"W4: круг идёт к плате мимо общего запроса",
+"test_page_poll.js",
+"url === '/api/data' ? await fetchDataShared() : await fetch(url, {cache: 'no-store'})",
+"await fetch(url, {cache: 'no-store'})",
+1
+],
+[
+"W4 грубая: ссылка не сбрасывается после ответа (до 2,5 с вызовы получают прежний ответ без запроса; с разбора 2 дальше её отпускает порог Н-2)",
+"test_page_poll.js",
+"      p.then(done, done);\n",
+"      p.then(() => {}, done);\n",
+3
+],
+[
+"W4: ссылка не сбрасывается после отказа",
+"test_page_poll.js",
+"      p.then(done, done);\n",
+"      p.then(done, () => {});\n",
+1
+],
+[
+"W4: «Диагностика» мимо общего запроса",
+"test_page_poll.js",
+"        const r = await fetchDataShared();   /* opt-ui W4",
+"        const r = await fetch('/api/data', {cache: 'no-store'});   /* opt-ui W4",
+1
+],
+[
+"W3: обёртка не пропускает скрытую вкладку",
+"test_page_poll.js",
+"        if (document.hidden) return;\n",
+"",
+1
+],
+[
+"W3: основной таймер без обёртки",
+"test_page_poll.js",
+"      setInterval(visibleOnly(updateAllData), 30000);",
+"      setInterval(updateAllData, 30000);",
+1
+],
+[
+"W3: при возврате вкладки круга нет",
+"test_page_poll.js",
+"          updateAllData();\n          if (diagTimer) journalTick(true);\n",
+"          if (diagTimer) journalTick(true);\n",
+1
+],
+[
+"W3: при возврате журнал «Диагностики» не читается",
+"test_page_poll.js",
+"          if (diagTimer) journalTick(true);\n",
+"",
+1
+],
+[
+"W3: bfcache без круга",
+"test_page_poll.js",
+"        if (e.persisted) updateAllData();\n      });\n    }\n",
+"      });\n    }\n",
+1
+],
+[
+"W3: таймер «Диагностики» без обёртки",
+"test_page_poll.js",
+"setInterval(visibleOnly(diagTick), 3000)",
+"setInterval(diagTick, 3000)",
+1
+],
+[
+"W3: таймер службы времени без обёртки",
+"test_page_poll.js",
+"setInterval(visibleOnly(ntpRefresh), 30000)",
+"setInterval(ntpRefresh, 30000)",
+1
+],
+[
+"W3: служба времени не обновляется при возврате",
+"test_page_poll.js",
+"  document.addEventListener('visibilitychange', () => { if (!document.hidden) ntpRefresh(); });\n",
+"",
+1
+],
+[
+"W3: страница не запускает опрос",
+"test_page_poll.js",
+"      startMainPolling();\n",
+"",
+1
+],
+[
+"W5: нет флага ожидания кадра",
+"test_chart_raf.js",
+"  if (multiRedrawPending) return;\n",
+"",
+1
+],
+[
+"W5: флаг не снимается в кадре (2: и проверка 7 разбора 1 — флаг заперт и без исключения)",
+"test_chart_raf.js",
+"multiRedrawPending = false; multiRedraw(); });",
+"multiRedraw(); });",
+2
+],
+[
+"W5: без requestAnimationFrame не рисует",
+"test_chart_raf.js",
+"  if (typeof requestAnimationFrame !== 'function') { multiRedraw(); return; }\n",
+"",
+1
+],
+[
+"W5: колесо рисует сразу",
+"test_chart_raf.js",
+"    multiRedrawSoon();   /* opt-ui W5: не чаще кадра */\n  });\n\n  cv.addEventListener('mousedown'",
+"    multiRedraw();\n  });\n\n  cv.addEventListener('mousedown'",
+1
+],
+[
+"W5: перетаскивание рисует сразу",
+"test_chart_raf.js",
+"    lastX = e.clientX;\n    multiRedrawSoon();",
+"    lastX = e.clientX;\n    multiRedraw();",
+1
+],
+[
+"П-3: смена размера снова рисует через кадр (один кадр растянутого растра)",
+"test_chart_raf.js",
+"new ResizeObserver(function () { multiRedraw(); })",
+"new ResizeObserver(function () { multiRedrawSoon(); })",
+1
+],
+[
+"П-1: у общего запроса нет таймаута (повисший запрос держит обоих потребителей)",
+"test_page_poll.js",
+"      const p = Promise.race([own, expired, next]);\n",
+"      const p = Promise.race([own, next]);\n",
+1
+],
+[
+"П-1: по таймауту запрос не обрывается (AbortController не используется)",
+"test_page_poll.js",
+"          if (ctrl) ctrl.abort();\n",
+"",
+1
+],
+[
+"П-1: таймаут не 10 с, а 100 с",
+"test_page_poll.js",
+"    const DATA_FETCH_TIMEOUT_MS = 10000;\n",
+"    const DATA_FETCH_TIMEOUT_MS = 100000;\n",
+4
+],
+[
+"П-2 R1: ранняя отрисовка до присвоения data (рисует прежние показания)",
+"test_page_poll.js",
+"          data = dataRes;\n          window.__dataFetchedAt = Date.now();   /* #RADEX-153: момент ответа, не запроса */\n          step('data (сразу)', updateDataDisplay);\n",
+"          step('data (сразу)', updateDataDisplay);\n          data = dataRes;\n          window.__dataFetchedAt = Date.now();   /* #RADEX-153: момент ответа, не запроса */\n",
+1
+],
+[
+"П-2 R2: метка момента ответа не ставится в круге",
+"test_page_poll.js",
+"          window.__dataFetchedAt = Date.now();   /* #RADEX-153: момент ответа, не запроса */\n          step('data (сразу)'",
+"          step('data (сразу)'",
+1
+],
+[
+"П-2 R3: общий запрос без cache:no-store",
+"test_page_poll.js",
+"ctrl ? {cache: 'no-store', signal: ctrl.signal} : {cache: 'no-store'}",
+"ctrl ? {signal: ctrl.signal} : {}",
+1
+],
+[
+"П-2 R4: тело читается заново каждым потребителем",
+"test_page_poll.js",
+"        const body = r.ok ? await r.json() : null;\n        return { ok: r.ok, status: r.status, json: async () => body };\n",
+"        return { ok: r.ok, status: r.status, json: () => r.json() };\n",
+1
+],
+[
+"П-2 R6: pageshow без проверки persisted (лишний круг при каждом показе)",
+"test_page_poll.js",
+"        if (e.persisted) updateAllData();\n      });\n    }",
+"        updateAllData();\n      });\n    }",
+1
+],
+[
+"П-2 R7: журнал при возврате без проверки diagTimer",
+"test_page_poll.js",
+"          if (diagTimer) journalTick(true);",
+"          journalTick(true);",
+1
+],
+[
+"П-2 R8: флаг кадра снимается после отрисовки (исключение в multiRedraw запирает перерисовку)",
+"test_chart_raf.js",
+"requestAnimationFrame(function () { multiRedrawPending = false; multiRedraw(); });",
+"requestAnimationFrame(function () { multiRedraw(); multiRedrawPending = false; });",
+1
+],
+[
+"П-2 R11: служба времени при возврате без проверки hidden",
+"test_page_poll.js",
+"document.addEventListener('visibilitychange', () => { if (!document.hidden) ntpRefresh(); });",
+"document.addEventListener('visibilitychange', () => { ntpRefresh(); });",
+1
+],
+[
+"Разбор 2 X1: после ответа таймер не снимается (abort ответившего запроса через 10 с)",
+"test_page_poll.js",
+"const done = () => { clearTimeout(timer); clearTimeout(staleTimer); if",
+"const done = () => { clearTimeout(staleTimer); if",
+1
+],
+[
+"Разбор 2 X2: по таймауту ссылка остаётся на отклонённом запросе (дальше — только прежний отказ)",
+"test_page_poll.js",
+"          if (ctrl) ctrl.abort();\n",
+"          if (ctrl) ctrl.abort(); dataInflight = { p: expired, stale: false };\n",
+2
+],
+[
+"Разбор 2 X3: отказ по таймеру только через abort (без AbortController не приходит)",
+"test_page_poll.js",
+"      const p = Promise.race([own, expired, next]);\n",
+"      const p = Promise.race([own, next]); expired.catch(() => {});\n",
+2
+],
+[
+"Разбор 2 X5: signal не передан в fetch (запрос не обрывается)",
+"test_page_poll.js",
+"ctrl ? {cache: 'no-store', signal: ctrl.signal} : {cache: 'no-store'}",
+"{cache: 'no-store'}",
+4
+],
+[
+"Разбор 2 X6: AbortController без проверки наличия (старый браузер — исключение)",
+"test_page_poll.js",
+"typeof AbortController === 'function' ? new AbortController() : null",
+"new AbortController()",
+2
+],
+[
+"Разбор 2 X8: таймер обрывает, но отказ — только из запроса",
+"test_page_poll.js",
+"      const p = Promise.race([own, expired, next]);\n",
+"      const p = Promise.race([own.then(v => v, e => { clearTimeout(timer); throw e; }), next]); expired.catch(() => {});\n",
+2
+],
+[
+"Разбор 2 X9: смена размера через кадр стрелкой",
+"test_chart_raf.js",
+"new ResizeObserver(function () { multiRedraw(); })",
+"new ResizeObserver(() => { multiRedrawSoon(); })",
+1
+],
+[
+"Разбор 2 X10: наблюдатель создан, но за холстом не следит",
+"test_chart_raf.js",
+"new ResizeObserver(function () { multiRedraw(); }).observe(cv);",
+"new ResizeObserver(function () { multiRedraw(); });",
+1
+],
+[
+"Разбор 2 X11: наблюдатель не ставится (условие перевёрнуто)",
+"test_chart_raf.js",
+"if (window.ResizeObserver && multiCanvas === null) {",
+"if (window.ResizeObserver && multiCanvas !== null) {",
+1
+],
+[
+"Разбор 2 X12: два наблюдателя — сразу и через кадр",
+"test_chart_raf.js",
+"new ResizeObserver(function () { multiRedraw(); }).observe(cv);",
+"new ResizeObserver(function () { multiRedraw(); }).observe(cv); new ResizeObserver(function () { multiRedrawSoon(); }).observe(cv);",
+1
+],
+[
+"Н-2: порог присоединения 1 с (двойные запросы при медленном ответе)",
+"test_page_poll.js",
+"    const DATA_JOIN_MAX_MS = 2500;\n",
+"    const DATA_JOIN_MAX_MS = 1000;\n",
+1
+],
+[
+"Н-2: к повисшему запросу присоединяются до таймаута (как e644674)",
+"test_page_poll.js",
+"      if (dataInflight && !dataInflight.stale) return dataInflight.p;\n",
+"      if (dataInflight) return dataInflight.p;\n",
+3
+],
+[
+"Н-2: ожидающие прежнего запроса не передаются новому",
+"test_page_poll.js",
+"      if (prev) prev.handover(p);\n",
+"",
+3
+],
+[
+"Н-2: прежний запрос при передаче не обрывается (два в полёте)",
+"test_page_poll.js",
+"entry.handed = true; if (ctrl) ctrl.abort(); resolve(np);",
+"entry.handed = true; resolve(np);",
+2
+],
+[
+"Н-2: без ветки передачи в race (без AbortController ожидающие ждут таймаута)",
+"test_page_poll.js",
+"      const p = Promise.race([own, expired, next]);\n",
+"      const p = Promise.race([own, expired]);\n",
+1
+],
+[
+"Н-2: передача снимает свой таймер (при повисших подряд ожидание дольше 10 с)",
+"test_page_poll.js",
+"entry.handover = (np) => { entry.handed = true;",
+"entry.handover = (np) => { clearTimeout(timer); entry.handed = true;",
+1
+],
+[
+"Н-2: обрыв при передаче доходит до ожидающих как отказ",
+"test_page_poll.js",
+"      const own = req.catch(e => { if (entry.handed) return next; throw e; });",
+"      const own = req;",
+2
+],
+[
+"OTA заголовок: страница не ставит Content-Type (плата ответит 415)",
+"test_ota_refuse.js",
+"      x.setRequestHeader('Content-Type', 'application/octet-stream');\n",
+"",
+1
+],
+[
+"OTA заголовок: страница шлёт не тот тип",
+"test_ota_refuse.js",
+"x.setRequestHeader('Content-Type', 'application/octet-stream');",
+"x.setRequestHeader('Content-Type', 'text/plain');",
+1
+],
+[
+"OTA запрос: метод не POST",
+"test_ota_refuse.js",
+"x.open('POST', '/api/ota');",
+"x.open('PUT', '/api/ota');",
+1
+],
+[
+"OTA запрос: путь не /api/ota",
+"test_ota_refuse.js",
+"x.open('POST', '/api/ota');",
+"x.open('POST', '/api/update');",
+1
+],
+[
+"OTA кнопка: на время передачи не отключается",
+"test_ota_refuse.js",
+"    btn.disabled = true;\n    input.disabled = true;\n",
+"    input.disabled = true;\n",
+2
+],
+[
+"OTA выбор файла: на время передачи не отключается",
+"test_ota_refuse.js",
+"    input.disabled = true;\n    window.addEventListener",
+"    window.addEventListener",
+1
+],
+[
+"OTA защита от закрытия вкладки: не ставится",
+"test_ota_refuse.js",
+"    window.addEventListener('beforeunload', guard);\n",
+"",
+1
+],
+[
+"OTA защита от закрытия вкладки: не снимается",
+"test_ota_refuse.js",
+"    window.removeEventListener('beforeunload', guard);\n",
+"",
+4
+],
+[
+"OTA предупреждение «не закрывайте вкладку» убрано",
+"test_ota_refuse.js",
+"Передаю образ на плату… Не закрывайте и не обновляйте вкладку, пока идёт прошивка.",
+"Передаю образ на плату…",
+1
+],
+[
+"OTA ход: скорость в КБ/с не пересчитана из байт/с",
+"test_ota_refuse.js",
+"Math.round(bps / 1024)",
+"Math.round(bps)",
+1
+],
+[
+"OTA ход: «осталось» считается от общего размера, а не от остатка",
+"test_ota_refuse.js",
+"Math.ceil((total - loaded) / bps)",
+"Math.ceil(total / bps)",
+1
+],
+[
+"OTA ход: проценты округляются вверх",
+"test_ota_refuse.js",
+"Math.floor(loaded * 100 / total)",
+"Math.ceil(loaded * 100 / total)",
+2
+],
+[
+"OTA ход: скорость показывается и в первую секунду",
+"test_ota_refuse.js",
+"if (ms >= 1000 && loaded > 0) {",
+"if (loaded > 0) {",
+1
+],
+[
+"OTA ход: событие без известной длины не игнорируется",
+"test_ota_refuse.js",
+"        if (!e.lengthComputable) return;\n",
+"",
+1
+],
+[
+"OTA после 100 %: нет сообщения «плата проверяет и пишет образ»",
+"test_ota_refuse.js",
+"Плата проверяет и пишет образ — ответ придёт после записи. Не закрывайте вкладку.",
+"Образ передан.",
+1
+],
+[
+"OTA после 100 %: таймер ожидания ответа не запускается",
+"test_ota_refuse.js",
+"waitTimer = setInterval(() => { showBar(100,",
+"waitTimer = (() => { showBar(100,",
+2
+],
+[
+"OTA ожидание: подсказка «дольше минуты» не появляется",
+"test_ota_refuse.js",
+"sec >= OTA_WAIT_HINT_S",
+"sec >= 1000000",
+1
+],
+[
+"OTA ожидание: подсказка «дольше минуты» с первой секунды",
+"test_ota_refuse.js",
+"sec >= OTA_WAIT_HINT_S",
+"sec >= 1",
+1
+],
+[
+"OTA ответ 200 принимается за отказ",
+"test_ota_refuse.js",
+"if (res && res.status >= 200 && res.status < 300 && j && j.ok) {",
+"if (false) {",
+1
+],
+[
+"OTA отказ: текст платы не показывается",
+"test_ota_refuse.js",
+"((j && j.error) || ('HTTP ' + res.status))",
+"('HTTP ' + res.status)",
+1
+],
+[
+"OTA отказ: кнопка не возвращается",
+"test_ota_refuse.js",
+"    btn.disabled = false;\n    input.disabled = false;\n    hideBar();",
+"    input.disabled = false;\n    hideBar();",
+6
+],
+[
+"OTA отказ: выбор файла не возвращается",
+"test_ota_refuse.js",
+"    input.disabled = false;\n    hideBar();",
+"    hideBar();",
+2
+],
+[
+"OTA отказ: полоса не скрывается",
+"test_ota_refuse.js",
+"    hideBar();\n    if (!res)",
+"    if (!res)",
+2
+],
+[
+"OTA сетевая ошибка: не называет «не тот файл»",
+"test_ota_refuse.js",
+"выбран не тот файл (нужен radex-gw-idf.bin, не firmware.factory.bin); ",
+"",
+1
+],
+[
+"OTA сетевая ошибка: совет «подождите 5 минут» без условия (даже если плата не прошивалась)",
+"test_ota_refuse.js",
+"(если плата уже прошивалась по Wi-Fi меньше 5 минут назад — подождите 5 минут)",
+"— подождите 5 минут",
+1
+],
+[
+"OTA сетевая ошибка: нет отметки «в браузере не проверено»",
+"test_ota_refuse.js",
+"при таком отказе, в браузере не проверено.",
+"при таком отказе.",
+1
+],
+[
+"OTA сетевая ошибка: нет совета проверить связь и сигнал Wi-Fi",
+"test_ota_refuse.js",
+"Иначе проверьте связь с платой и уровень сигнала Wi-Fi.",
+"Иначе проверьте связь с платой.",
+1
+],
+[
+"OTA сетевая ошибка после передачи: нет совета проверить версию",
+"test_ota_refuse.js",
+" Если образ всё же был принят, плата перезагрузится сама: через 2–5 минут проверьте версию в /api/system.",
+"",
+1
+],
+[
+"OTA abort: запрос не завершает обработчик",
+"test_ota_refuse.js",
+"      x.onabort = () => resolve(null);\n",
+"",
+1
+],
+[
+"OTA send() бросает: исключение не перехватывается",
+"test_ota_refuse.js",
+"try { x.send(f); } catch (e) { resolve(null); }",
+"x.send(f);",
+1
+],
+[
+"OTA сетевая ошибка: процент обрыва не запоминается",
+"test_ota_refuse.js",
+"        pct = i.pct;\n",
+"",
+2
+],
+[
+"OTA после передачи: признак «передано» не ставится",
+"test_ota_refuse.js",
+"        sent = true;\n",
+"",
+1
+],
+[
+"OTA сетевая ошибка: страница молчит",
+"test_ota_refuse.js",
+"if (!res) { say(otaNetFailText(pct, sent), 'var(--err)'); return; }",
+"if (!res) { return; }",
+5
+],
+[
+"OTA таймер ожидания не снимается после ответа",
+"test_ota_refuse.js",
+"    if (waitTimer !== null) clearInterval(waitTimer);\n",
+"",
+3
+],
+[
+"OTA полоса: aria-valuenow не обновляется",
+"test_ota_refuse.js",
+"bar.setAttribute('aria-valuenow', String(pct)); ",
+"",
+1
+],
+[
+"OTA полоса: aria-valuetext не обновляется",
+"test_ota_refuse.js",
+"bar.setAttribute('aria-valuetext', text); ",
+"",
+1
+],
+[
+"OTA полоса: нет role=progressbar",
+"test_ota_refuse.js",
+" role=\"progressbar\"",
+"",
+1
+],
+[
+"OTA текст состояния: нет aria-live",
+"test_ota_refuse.js",
+" role=\"status\" aria-live=\"polite\"",
+"",
+1
+],
+[
+"OTA подсказка: нет указания «не firmware.factory.bin»",
+"test_ota_refuse.js",
+" (не <code>firmware.factory.bin</code>)",
+"",
+1
+],
+[
+"OTA подсказка: нет пояснения, что плата сама не скачивает",
+"test_ota_refuse.js",
+"Плата сама ничего не скачивает: ",
+"",
+1
+],
+[
+"OTA ссылка GitHub: нет target=_blank",
+"test_ota_refuse.js",
+" target=\"_blank\" rel=\"noopener noreferrer\">Скачать",
+" rel=\"noopener noreferrer\">Скачать",
+1
+],
+[
+"OTA ссылка GitHub: нет rel=noopener noreferrer",
+"test_ota_refuse.js",
+" rel=\"noopener noreferrer\"",
+"",
+1
+],
+[
+"OTA ссылка GitHub: другой адрес",
+"test_ota_refuse.js",
+"https://github.com/VibeEngineering-LLC/radex-esp32/releases",
+"https://github.com/VibeEngineering-LLC/radex-esp32",
+1
+],
+[
+"OTA выбор файла: фильтр .bin убран",
+"test_ota_refuse.js",
+"<input type=\"file\" id=\"ota-file\" accept=\".bin\">",
+"<input type=\"file\" id=\"ota-file\">",
+1
+],
+[
+"OTA ход: размер в МБ с точкой, а не запятой",
+"test_ota_refuse.js",
+".toFixed(1).replace('.', ',')",
+".toFixed(1)",
+3
+],
+[
+"OTA ход: общий размер 0 — деление на ноль",
+"test_ota_refuse.js",
+"const pct = total > 0 ? Math.min(100, Math.floor(loaded * 100 / total)) : 0;",
+"const pct = Math.min(100, Math.floor(loaded * 100 / total));",
+1
+],
+[
+"OTA ход: проценты не ограничены сверху",
+"test_ota_refuse.js",
+"Math.min(100, Math.floor(loaded * 100 / total))",
+"Math.floor(loaded * 100 / total)",
+1
+]
+]

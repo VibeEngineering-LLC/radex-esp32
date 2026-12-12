@@ -1,0 +1,85 @@
+# ── Платформа ───────────────────────────────────────────────────────────────
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# ── PSRAM ───────────────────────────────────────────────────────────────────
+# Обязателен: кольцевой лог debug_log_ring берёт 384 КБ из SPIRAM и без него
+# не поднимается (fallback в internal RAM в доноре не написан).
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# буферы Wi-Fi и lwIP — в PSRAM. Причина (бисекция на плате 18.09, прибор по BLE,
+# 5× GET / 131 КБ): универсальный образ (USB+BLE) оставлял внутренней памяти int_min 900 Б,
+# largest 1536 Б — отправка страницы вставала (19,5 с / таймаут 60 с, httpd send EAGAIN).
+# С этим профилем 0,21–0,40 с, int_min 21336, largest 15360 (v1.12.0: 0,32–1,04 с).
+# Профиль, который конфигуратор выставляет вместе с опцией, записан явно — чтобы сборка не
+# зависела от умолчаний и от локального sdkconfig.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=0
+
+# ── Канал связи с прибором ─────────────────────────────────────────
+# Сборка универсальная: USB (плата — USB-host в OTG-разъёме, прибор — CDC-ACM) и
+# BLE в одном образе, выбор при работе (main/radex_link.c). Опций выбора нет.
+
+# Установка часов прибора (RPC 0x0006) ВЫКЛЮЧЕНА: установка времени закрывает текущую сессию замера на приборе.
+# Включить — CONFIG_RADEX_USB_CLOCK_SYNC=y; порог расхождения — CONFIG_RADEX_USB_CLOCK_MAX_DRIFT_S.
+CONFIG_RADEX_USB_CLOCK_SYNC=n
+
+# ── Bluetooth: только BLE, Bluedroid ────────────────────────────────────────
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_CLASSIC_ENABLED=n
+CONFIG_BT_BLE_ENABLED=y
+CONFIG_BT_GATTC_ENABLE=y
+CONFIG_BT_GATTS_ENABLE=y
+CONFIG_BT_BLE_SMP_ENABLE=y
+
+# BLE 4.2 API обязателен: esp_ble_gattc_open() с типом адреса — функция из набора 4.2, без этой опции она не попадает
+# в библиотеку и линковка падает с undefined reference.
+CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+
+# BLE 5.0 ЯВНО выключен. Kconfig Espressif: «BLE 4.2 and BLE 5.0 cannot be used simultaneously». При обоих наборах
+# сразу стек молча переводит esp_ble_gattc_open() на extended-connect; после разрыва связи (rsn=0x8) контроллер
+# отвечает на него Cmd Disallowed, и
+# переподключение больше не проходит.
+CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
+
+# Максимальная мощность передатчика. Средний уровень сигнала -96 dBm, запаса нет — используется максимальная мощность чипа.
+CONFIG_BT_CTRL_DFT_TX_POWER_LEVEL_P20=y
+
+# ── Wi-Fi ───────────────────────────────────────────────────────────────────
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
+CONFIG_LWIP_LOCAL_HOSTNAME="radex-gw"
+CONFIG_LWIP_MAX_SOCKETS=16
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65535
+CONFIG_LWIP_TCP_WND_DEFAULT=65535
+
+# ── HTTP ────────────────────────────────────────────────────────────────────
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=1024
+
+# ── Логи ────────────────────────────────────────────────────────────────────
+# MAXIMUM_LEVEL_DEBUG обязателен: без него уровень "debug" кольцевого лога
+# вырезается компилятором и переключатель в Web UI становится мёртвым.
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
+
+# ── Система ─────────────────────────────────────────────────────────────────
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# ── Прошивка по сети ──────────────────────────────────────────
+# Разделы: ota_0/ota_1 по 3 МБ, storage на 0x620000 не сдвигается.
+# Откат: новый образ стартует в режиме проверки; если не подтверждён запуск (задача ota_health, ota_update.c),
+# загрузчик возвращает прежний образ. Опция изменяет загрузчик: действует только на плату, где загрузчик загружен по
+# USB (factory.bin); по сети загрузчик не обновляется.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# пароля OTA нет — POST /api/ota открыт всем в сети платы, как остальные /api/*.

@@ -1,0 +1,15 @@
+dependencies:
+  espressif/mdns: "^1.2.0"
+  # В ESP-IDF 6.x mqtt_client и cJSON вынесены из ядра в реестр компонентов:
+  # сборка на v6.1 падала с «mqtt_client.h: No such file or directory» и
+  # «cJSON.h: No such file or directory». Для веток 5.x эти строки не нужны —
+  # там компоненты в ядре, поэтому файл различается у площадок сборки.
+  espressif/mqtt: "*"
+  espressif/cjson: "*"
+  # USB-транспорт к прибору (Kconfig RADEX_TRANSPORT_USB). Та же версия, что у
+  # доноров atomspectra-waterfall / bdkg05-esp32-bridge (dependencies.lock: 2.4.0);
+  # на IDF >= 6.0 сама тянет espressif/usb (USB Host Library вынесена из ядра).
+  espressif/usb_host_cdc_acm:
+    version: "^2.4.0"
+    rules:
+      - if: "target in [esp32s2, esp32s3, esp32p4]"

@@ -15,8 +15,8 @@ t tg "" test/host/test_radon_test_guard.c
 t tjc "" test/host/test_journal_calib.c
 t thc "" test/host/test_http_cache.c
 t tcc "" test/host/test_cnt_cache.c
-t tue test/host/radex_usb_vectors.txt test/host/test_radex_ekosf.c main/radex_ekosf.c
-t tus test/host/radex_usb_vectors.txt test/host/test_radex_sessions.c main/radex_ekosf.c main/radex_journal_parse.c
+if [ -f test/host/radex_usb_vectors.txt ]; then t tue test/host/radex_usb_vectors.txt test/host/test_radex_ekosf.c main/radex_ekosf.c; else echo "SKIP: tue (radex_usb_vectors.txt нет в репозитории)"; fi
+if [ -f test/host/radex_usb_vectors.txt ]; then t tus test/host/radex_usb_vectors.txt test/host/test_radex_sessions.c main/radex_ekosf.c main/radex_journal_parse.c; else echo "SKIP: tus (radex_usb_vectors.txt нет в репозитории)"; fi
 t tar "" test/host/test_radex_archive.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
 t thm "" test/host/test_hist_merge.c main/hist_merge.c
 t thr "" test/host/test_hist_reconcile.c main/hist_merge.c
@@ -43,9 +43,11 @@ exit $f
 '@ -replace "`r", ""
 # боевой вход теста замены (резервные копии платы, только чтение) монтируется, если папка есть; иначе тест печатает SKIP
 $bk = Join-Path (Split-Path -Parent (Split-Path -Parent $fw)) 'backups'
-$bkArg = @()
-if (Test-Path $bk) { $bkArg = @('-v', "${bk}:/backups:ro") }
-docker run --rm --entrypoint bash -v "${fw}:/p" @bkArg -w /p espressif/idf:v6.1 -c $body
+if (Test-Path $bk) {
+    docker run --rm --entrypoint bash -v "${fw}:/p" -v "${bk}:/backups:ro" -w /p espressif/idf:v6.1 -c $body
+} else {
+    docker run --rm --entrypoint bash -v "${fw}:/p" -w /p espressif/idf:v6.1 -c $body
+}
 $f = $LASTEXITCODE
 if ($f -eq 99) { Write-Host "FATAL: host C tests did not build at all - see message above"; exit 99 }
 # R7: JS host tests (page-source tests) run on the host node, not in the docker image.

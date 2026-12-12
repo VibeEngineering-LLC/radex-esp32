@@ -757,7 +757,7 @@ static void t_tail_same(void)
     arch_rows(arch, NA);
     const hist_tail_t now = { true, 31, "a" };     // поправка часов нового набора
 
-    /* /* (1) Формат v3 (rc5–rc7): шесть колонок   */
+    /* (1) Формат v3 (rc5–rc7): шесть колонок   */
     size_t l6 = 0;
     char *t6 = text_of(arch, NA, &l6);
     bool ok6 = true;
@@ -775,7 +775,7 @@ static void t_tail_same(void)
     }
     CHECK(ok6, "замена rc9 (P3-3): строки rc5–rc7 (шесть колонок) тем же набором с хвостом — 0 убрано, 0 добавлено, файл не переписан (и в подсчёте)");
 
-    /* /* (2) Формат v3: восемь колонок, хвост a с поправкой часов   */
+    /* (2) Формат v3: восемь колонок, хвост a с поправкой часов   */
     const hist_tail_t old = { true, 29, "a" };
     size_t cap8 = 64 + (size_t)NA * 96;
     char *t8 = malloc(cap8);

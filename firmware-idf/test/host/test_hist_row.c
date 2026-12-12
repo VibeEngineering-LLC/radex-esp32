@@ -170,7 +170,7 @@ static void t_fit(void)
     CHECK(kb == 0,
           "формат rc9 (P3-4): не помещается и без хвоста — 0, строка не пишется");
 
-    /* /* (4) Без хвоста (tl = NULL) — признака нет; cut = NULL допустим */
+    /* (4) Без хвоста (tl = NULL) — признака нет; cut = NULL допустим */
     cut = true;
     int k0 = hist_row_fmt_fit(b, sizeof(b), &r, 1u, NULL, &cut);
     bool cut_none = cut;

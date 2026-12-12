@@ -25,6 +25,9 @@ t trp "" test/host/test_hist_replace.c main/hist_merge.c main/hist_swap.c main/r
 t tlm "" test/host/test_live_match.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
 t thb "" test/host/test_radex_hdr_b3.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
 t thw "" test/host/test_hist_wr.c
+t thy "" test/host/test_hist_wr_retry.c
+t tfg "" test/host/test_fs_guard.c -Wl,--wrap=fflush -Wl,--wrap=fsync -Wl,--wrap=fclose
+t tvg "" test/host/test_v145_gate.c
 t tha "" test/host/test_hist_agg.c
 t tot "" test/host/test_ota_check.c
 t trb "" test/host/test_hist_rebase.c main/hist_merge.c

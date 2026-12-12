@@ -79,6 +79,7 @@ typedef struct {
  * Возвращает true при успешной инициализации.
  */
 bool radon_stats_init(void);
+int  radon_stats_mount_error(void);   /* 0 — смонтировано; иначе esp_err_t отказа (раздел не форматировался, история цела) */
 
 /* Файл истории /data/radon.csv записывается из задачи BLE-стека (колбэк измерения -> radon_stats_add) и читается из
    задачи httpd (/api/history/range, /api/export.csv, /api/tests/points). Поскольку это разные задачи FreeRTOS,

@@ -11,6 +11,7 @@
 #include "hist_swap.h"/* r4: безопасная замена файла и восстановление */
 #include "radex_archive.h"/* r4: сопоставление записей журнала/архива с историей (radex_arch_mark) */
 #include "hist_rebase.h"/* перенос относительных меток — в задаче time_sync, без переписи впустую */
+#include "fs_guard.h"/* завершение записи на SPIFFS: fsg_close_write */
 #include "hist_wr.h"/* дозапись с восстановлением после отказа SPIFFS */
 #include "ota_update.h"/* ota_verify_pending — долгая работа с флешем после подтверждения образа */
 #include <errno.h>
@@ -20,6 +21,7 @@
 #include <esp_random.h>/* номер включения для меток p/r */
 #include "net_time.h"/* источник времени платы -> tsrc */
 #include <esp_spiffs.h>
+#include <esp_partition.h>/* проверка, что раздел истории стёрт целиком (форматирование только тогда) */
 #include <esp_timer.h>/* относительные метки до синхронизации */
 #include <stdlib.h>
 #include <esp_heap_caps.h>/* буферы переноса меток */
@@ -32,6 +34,10 @@
 void radon_stats_bump_generation(void);   /* тело ниже */
 static const char *TAG = "radon_stats";
 static bool mounted = false;
+static int s_mount_err = 0;   /* esp_err_t отказа монтирования; 0 — смонтировано. Плата без истории показывает это в /api/stats */
+static int s_agg_open_err = 0; /* errno последнего отказа чтения истории для /api/stats (0 — файл открылся или пуст) */
+/* файл истории не открылся или не прочитался, и это не «файла нет» (ENOENT): хранилище неисправно, а не пусто */
+static bool rs_agg_faulty(void) { return s_agg_open_err != 0 && s_agg_open_err != ENOENT; }
 /* Единственный источник имени файла истории в модуле. Переключателя сборки
    здесь больше нет: отладочный переключатель в публикуемой прошивке не нужен. */
 static const char *filename = "/data/radon.csv";
@@ -184,7 +190,7 @@ static void radon_stats_migrate_header(void)
     }
 
     fclose(f_in);
-    bool hdr_ok = fclose(f_out) == 0;   /* ошибка записи — файл остаётся прежним */
+    bool hdr_ok = fsg_close_write(f_out) == 0;   /* ошибка записи — файл остаётся прежним */
     if (!hdr_ok || !rs_swap_file(filename, "/data/radon_hdr.csv")) {
         remove("/data/radon_hdr.csv");
         radon_stats_bump_generation();
@@ -255,6 +261,24 @@ static bool is_valid_time(time_t ts) {
     return radex_time_valid(ts) != 0;
 }
 
+int radon_stats_mount_error(void)
+{
+    return s_mount_err;
+}
+
+// Раздел стёрт целиком (все байты 0xFF) — новая плата без истории. Любой иной раздел при отказе монтирования не трогается.
+static bool rs_part_blank(const char *label)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, label);
+    if (!p) return false;
+    uint8_t buf[512];
+    for (uint32_t off = 0; off < p->size; off += sizeof(buf)) {
+        size_t n = p->size - off < sizeof(buf) ? (size_t)(p->size - off) : sizeof(buf);
+        if (esp_partition_read(p, off, buf, n) != ESP_OK || !fsg_blank(buf, n)) return false;
+    }
+    return true;
+}
+
 // Инициализация файловой системы и создание заголовка файла
 bool radon_stats_init(void) {
     /* мьютекс создаём ПЕРВЫМ делом — до монтирования и независимо
@@ -270,12 +294,20 @@ bool radon_stats_init(void) {
         .base_path = "/data",
         .partition_label = "storage",
         .max_files = 5,
-        .format_if_mount_failed = true
+        .format_if_mount_failed = false   /* существующая история при отказе монтирования не стирается */
     };
 
     esp_err_t ret = esp_vfs_spiffs_register(&conf);
+    if (ret != ESP_OK && rs_part_blank("storage")) {
+        ESP_LOGW(TAG, "SPIFFS не смонтирован (%s), раздел стёрт целиком — форматирую (истории на нём нет)", esp_err_to_name(ret));
+        conf.format_if_mount_failed = true;
+        ret = esp_vfs_spiffs_register(&conf);
+    }
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Не удалось смонтировать SPIFFS: %s", esp_err_to_name(ret));
+        s_mount_err = (int)ret;
+        ESP_LOGE(TAG, "Не удалось смонтировать SPIFFS: %s. Раздел НЕ форматируется (история сохранена), плата работает без "
+                 "истории; восстановление — оператором (стирание раздела storage), /api/stats показывает mount_failed",
+                 esp_err_to_name(ret));
         return false;
     }
 
@@ -309,7 +341,7 @@ bool radon_stats_init(void) {
             f = fopen(filename, "w");
             if (f) {
                 fputs(RADON_CSV_HEADER, f);
-                fclose(f);
+                if (fsg_close_write(f) != 0) ESP_LOGW(TAG, "Заголовок %s не подтверждён (errno %d)", filename, errno);
             } else {
                 ESP_LOGW(TAG, "Не удалось создать файл %s", filename);
             }
@@ -478,7 +510,7 @@ static void radon_stats_add_locked(time_t ts, int64_t dev, float radon, float ra
         bool rerr = ferror(f_in) != 0;   // Ошибка чтения: копия неполная, история не подменяется.
         bool werr = ferror(f_out) != 0;
         fclose(f_in);
-        if (fclose(f_out) != 0) werr = true;
+        if (fsg_close_write(f_out) != 0) werr = true;
         if (rerr) rs_rb_mark_read_error("прореживание");
         werr = werr || rerr;
         if (werr) {   // обрезанный временный файл НЕ подменяет историю
@@ -579,6 +611,7 @@ static bool rs_rb_patch(void *ctx, const hist_rb_patch_t *p, int n)
         ok = ok && lseek(fd, (off_t)p[i].off, SEEK_SET) == (off_t)p[i].off &&
              write(fd, p[i].text, p[i].len) == (ssize_t)p[i].len;
     }
+    if (fsync(fd) != 0) ok = false;   /* сброс кэша SPIFFS до close: иначе отказ в close не возвращает дескриптор */
     if (close(fd) != 0) ok = false;
     return ok;
 }
@@ -1015,8 +1048,8 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
             "{\"periods\":{\"d1\":{},\"d7\":{},\"d30\":{},\"d365\":{},\"all\":{}},"
             "\"assess\":{\"verdict\":\"too_short\",\"c\":0.0,\"uv\":0.0,\"kp\":0.0,"
             "\"crit1\":0.0,\"crit2\":0.0,\"days\":0,\"c_rl\":%.1f,\"u_d\":%.2f,\"u_d_eff\":%.2f,\"restricted\":%s},"
-            "\"storage\":{\"ok\":false,\"bytes\":0,\"points\":0}}",
-            c_rl, u_d, u_d, restricted ? "true" : "false");
+            "\"storage\":{\"ok\":false,\"bytes\":0,\"points\":0,\"error\":\"mount_failed\",\"esp_err\":%d}}",
+            c_rl, u_d, u_d, restricted ? "true" : "false", s_mount_err);
     }
 
     /* один проход истории вместо шести. На v1.14.1 каждый запрос /api/stats читал radon.csv шесть раз
@@ -1030,8 +1063,9 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
             "{\"periods\":{\"d1\":{},\"d7\":{},\"d30\":{},\"d365\":{},\"all\":{}},"
             "\"assess\":{\"verdict\":\"too_short\",\"c\":0.0,\"uv\":0.0,\"kp\":0.0,"
             "\"crit1\":0.0,\"crit2\":0.0,\"days\":0,\"c_rl\":%.1f,\"u_d\":%.2f,\"u_d_eff\":%.2f,\"restricted\":%s},"
-            "\"storage\":{\"ok\":true,\"bytes\":0,\"points\":0}}",
-            c_rl, u_d, u_d, restricted ? "true" : "false");
+            "\"storage\":{\"ok\":%s,\"bytes\":0,\"points\":0,\"error\":\"%s\",\"errno\":%d}}",
+            c_rl, u_d, u_d, restricted ? "true" : "false", rs_agg_faulty() ? "false" : "true",
+            rs_agg_faulty() ? "read_failed" : "", s_agg_open_err);
     }
     radon_period_t p1, p7, p30, p365, pall;
     hist_agg_period(ag, HA_D1, &p1);
@@ -1160,7 +1194,7 @@ static bool radon_stats_start_test_locked(void) {
         FILE *tfp = fopen(tf, "w");
         if (tfp) {
             fputs(RADON_CSV_HEADER, tfp);
-            fclose(tfp);
+            if (fsg_close_write(tfp) != 0) ESP_LOGW(TAG, "заголовок файла замера %s не подтверждён (errno %d)", tf, errno);
         } else {
             ESP_LOGW(TAG, "не удалось создать файл замера %s (продолжаем без него)", tf);
         }
@@ -1387,10 +1421,7 @@ static int radon_stats_tests_list_json_locked(char *buf, size_t len) {
     }
 
     DIR *d = opendir("/data");
-    if (!d) {
-        int n = snprintf(buf, len, "[]");
-        return (n < 0 || (size_t)n >= len) ? -1 : n;
-    }
+    if (!d) return -1;   /* каталог не открылся — отказ (обработчик отвечает 500), а не пустой список */
 
     /* сравниваем с ЭФФЕКТИВНЫМ началом, а не с явной отметкой NVS.
        «Сохранить замер» создаёт файл для замера, идущего по умолчанию (отметки
@@ -1422,7 +1453,11 @@ static int radon_stats_tests_list_json_locked(char *buf, size_t len) {
         char path[8 + sizeof(e->d_name)];
         snprintf(path, sizeof(path), "/data/%s", e->d_name);
         FILE *f = fopen(path, "r");
-        if (!f) continue;   /* попался в листинге, но не открылся — пропускаем */
+        if (!f) {
+            if (errno == ENOENT) continue;   /* убран между листингом и открытием */
+            closedir(d);
+            return -1;   /* не открылся по иной причине: список неполон — отказ, а не молчаливый пропуск */
+        }
         char line[128];
         if (!fgets(line, sizeof(line), f)) { fclose(f); continue; }   /* пустой файл, даже заголовка нет */
 
@@ -1679,7 +1714,7 @@ static int radon_stats_compact_locked(uint32_t raw_days, uint32_t hour_days) {
     char line[128];
     if (fgets(line, sizeof(line), fin) == NULL) {
         fclose(fin);
-        fclose(fout);
+        (void)fsg_close_write(fout);
         remove(fname_out);
         return -1;
     }
@@ -1813,12 +1848,12 @@ static int radon_stats_compact_locked(uint32_t raw_days, uint32_t hour_days) {
     rerr = rerr || cerr;            /* и ошибка перечитывания строк ts<0 */
     fclose(fin);
     if (rerr) {
-        fclose(fout);
+        (void)fsg_close_write(fout);
         remove(fname_out);
         rs_rb_mark_read_error("уплотнение");
         return -1;
     }
-    if (fclose(fout) != 0) {   /* ошибка записи (нет места) — файл истории остаётся как есть */
+    if (fsg_close_write(fout) != 0) {   /* ошибка записи (нет места) — файл истории остаётся как есть */
         remove(fname_out);
         ESP_LOGE(TAG, "Уплотнение: ошибка записи временного файла — история не тронута");
         return -1;
@@ -2282,7 +2317,7 @@ bool radon_stats_import_line(const char *line)
 void radon_stats_import_abort(void)
 {
     if (s_import_f != NULL) {
-        fclose(s_import_f);
+        (void)fsg_close_write(s_import_f);
         s_import_f = NULL;
     }
     remove(import_tmp);
@@ -2293,8 +2328,13 @@ int radon_stats_import_commit(void)
 {
     if (s_import_f == NULL) return -1;
 
-    fclose(s_import_f);
+    bool imp_ok = fsg_close_write(s_import_f) == 0;   /* запись временного файла подтверждена до замены истории */
     s_import_f = NULL;
+    if (!imp_ok) {
+        ESP_LOGE(TAG, "импорт: запись временного файла не подтверждена (errno %d) — история не тронута", errno);
+        remove(import_tmp);
+        return -1;
+    }
 
     if (s_import_rows == 0) {
         remove(import_tmp);
@@ -2422,7 +2462,12 @@ bool radon_stats_test_label_set(time_t start, const char *label)
         fprintf(f_tmp, "%lld,%s\n", (long long)start, clean);
     }
 
-    fclose(f_tmp);
+    if (fsg_close_write(f_tmp) != 0) {   /* неподтверждённый временный файл не подменяет реестр имён */
+        ESP_LOGE(TAG, "реестр имён замеров не сохранён (запись, errno %d)", errno);
+        remove("/data/labels_tmp.csv");
+        radon_stats_unlock();
+        return false;
+    }
 
     /* remove() перед rename() обязателен: на SPIFFS переименование поверх
        существующего файла не проходит. Так сделано во всех пяти местах модуля,
@@ -2502,7 +2547,13 @@ time_t radon_stats_test_snapshot(uint32_t *points_out) {
     }
 
     fclose(f_hist);
-    fclose(f_snap);
+    if (fsg_close_write(f_snap) != 0) {   /* снимок не подтверждён — файла замера нет, а не обрезанный */
+        ESP_LOGE(TAG, "снимок замера %lld не сохранён (запись, errno %d)", (long long)start, errno);
+        remove(tf);
+        radon_stats_bump_generation();
+        radon_stats_unlock();
+        return 0;
+    }
 
     radon_stats_bump_generation();
 
@@ -2528,8 +2579,13 @@ time_t radon_stats_import_commit_as_test(int *rows_out) {
         return 0;
     }
 
-    fclose(s_import_f);
+    bool imp_ok = fsg_close_write(s_import_f) == 0;   /* запись временного файла подтверждена до создания замера */
     s_import_f = NULL;
+    if (!imp_ok) {
+        ESP_LOGE(TAG, "импорт в замер: запись временного файла не подтверждена (errno %d)", errno);
+        remove(import_tmp);
+        return 0;
+    }
 
     if (s_import_rows == 0) {
         remove(import_tmp);
@@ -2920,10 +2976,10 @@ static bool rs_append_rows(const char *path, const radon_arch_row_t *rows, uint3
                           (long long)rows[k].ts, (unsigned)sizeof(b));
         rs_write_line(f, b, (long long)rows[k].ts);
     }
-    bool err = ferror(f) != 0;
-    if (fclose(f) != 0) err = true;
-    if (err) {
+    if (fsg_close_write(f) != 0) {   /* ferror, fflush, fsync и один fclose: дескриптор возвращается при любом исходе */
+        int werr = errno;
         rs_fix_tail(path);
+        errno = werr;
         return false;
     }
     return true;
@@ -3130,12 +3186,16 @@ static void rs_wr_defer_new(time_t ts, int64_t dev, float radon, float radon_avg
 static void rs_wr_task(void *arg)
 {
     (void)arg;
+    uint32_t attempt = 0;   /* подряд неудавшихся обслуживаний: пауза повтора растёт (hist_wr_retry_ms) */
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        /* очередь не пуста — просыпаемся и без новой точки: временная ошибка не списывает точки, их пишет повтор */
+        TickType_t wait = hist_wr_qempty(&RS_WR_OPS, NULL, &s_wr) ? portMAX_DELAY : pdMS_TO_TICKS(hist_wr_retry_ms(attempt));
+        ulTaskNotifyTake(pdTRUE, wait);
         vTaskDelay(pdMS_TO_TICKS(RS_WR_MAINT_DELAY_MS));
         uint32_t lost0 = s_wr.lost + s_wr.lost_test, runs0 = s_wr.maint_runs;
         int64_t t0 = esp_timer_get_time();
         hist_wr_service(&RS_WR_OPS, NULL, &s_wr);
+        attempt = hist_wr_qempty(&RS_WR_OPS, NULL, &s_wr) ? 0 : attempt + 1;
         if (s_wr.maint_runs == runs0) continue;   // хватило простого сброса очереди — без сборки мусора и проверки
         ESP_LOGW(TAG, "история: обслуживание раздела №%u за %lld мс; из очереди записано всего: после сборки мусора %u, "
                  "после проверки %u, в конце %u; потеряно сейчас %u (errno %d)", (unsigned)s_wr.maint_runs,
@@ -3163,12 +3223,12 @@ static int rs_hist_write_json(char *buf, size_t len, int end)
                      ",\"hist_write\":{\"fail\":%u,\"deferred\":%u,\"rec_gc\":%u,\"rec_check\":%u,\"rec_late\":%u,"
                      "\"rec_flush\":%u,\"drop_test\":%u,\"lost\":%u,\"lost_test\":%u,\"lock_lost\":%u,\"hold_lost\":%u,"
                      "\"gc_runs\":%u,\"check_runs\":%u,"
-                     "\"maint_runs\":%u,\"queued\":%u,\"maint\":%s,\"last_errno\":%d}}",
+                     "\"maint_runs\":%u,\"retry_runs\":%u,\"queued\":%u,\"maint\":%s,\"last_errno\":%d}}",
                      (unsigned)s_wr.fail, (unsigned)s_wr.deferred, (unsigned)s_wr.rec_gc, (unsigned)s_wr.rec_check,
                      (unsigned)s_wr.rec_late, (unsigned)s_wr.rec_flush, (unsigned)s_wr.drop_test,
                      (unsigned)s_wr.lost, (unsigned)s_wr.lost_test,
                      (unsigned)__atomic_load_n(&s_wr_lock_lost, __ATOMIC_RELAXED), (unsigned)radon_stats_hold_lost(),
-                     (unsigned)s_wr.gc_runs, (unsigned)s_wr.check_runs, (unsigned)s_wr.maint_runs, (unsigned)s_wr.qn,
+                     (unsigned)s_wr.gc_runs, (unsigned)s_wr.check_runs, (unsigned)s_wr.maint_runs, (unsigned)s_wr.retry_runs, (unsigned)s_wr.qn,
                      s_wr.maint ? "true" : "false", s_wr_errno);
     if (n < 0 || (size_t)n >= room) {
         buf[end - 1] = '}';
@@ -3199,10 +3259,15 @@ static const hist_agg_t *rs_agg_get(time_t t_from, time_t t_to)
     hist_agg_key_t k = { radon_stats_generation(), stat(filename, &st) == 0 ? (int64_t)st.st_size : -1, (int64_t)t_from,
                          (int64_t)t_to, (int64_t)time(NULL) };
     if (s_agg_ok && hist_agg_fresh(&s_agg_key, &k)) return &s_agg;
+    s_agg_open_err = 0;
     FILE *f = fopen(filename, "r");
-    if (!f) return NULL;
+    if (!f) {
+        s_agg_open_err = errno;   /* ENOENT — файла нет; иное — отказ, не «пусто» */
+        return NULL;
+    }
     char line[128];
     if (!fgets(line, sizeof(line), f)) {   // заголовок
+        s_agg_open_err = ferror(f) ? EIO : 0;
         fclose(f);
         return NULL;
     }
@@ -3267,13 +3332,14 @@ int radon_stats_hist_scan(const char *path, int64_t lo, int64_t hi, hist_pt_t *o
     struct stat st;
     size_t bytes = stat(p, &st) == 0 ? (size_t)st.st_size : 0;
     FILE *f = fopen(p, "r");
+    int open_err = errno;
     if (!f) {
         radon_stats_unlock();
         if (sc) {
             sc->an = an;
             sc->gen = gen0;
         }
-        return 0;
+        return open_err == ENOENT ? 0 : -1;   /* «пусто» — только подтверждённое ENOENT; отказ открытия — ошибка чтения */
     }
     char line[128];
     uint32_t n = 0;
@@ -3387,9 +3453,9 @@ static bool mrg_write(void *c, const char *d, size_t n)
 static bool mrg_finish(void *c, uint64_t bytes)
 {
     rs_mrg_t *m = c;
-    bool ok = m->f != NULL && fflush(m->f) == 0 && ferror(m->f) == 0;
+    bool ok = m->f != NULL;
     if (m->f) {
-        if (fclose(m->f) != 0) ok = false;
+        if (fsg_close_write(m->f) != 0) ok = false;
         m->f = NULL;
     }
     struct stat st;
@@ -3402,7 +3468,7 @@ static void mrg_abort(void *c)
 {
     rs_mrg_t *m = c;
     if (m->f) {
-        fclose(m->f);
+        (void)fsg_close_write(m->f);
         m->f = NULL;
     }
     remove(m->fam.wip);

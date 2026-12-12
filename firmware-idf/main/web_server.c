@@ -22,6 +22,7 @@
 #include "log_ring.h"
 #include "narodmon.h"
 #include "radon_stats.h"
+#include <errno.h>
 #include "poll_cycle.h"
 #include "http_io_gate.h"/* полоса тяжёлых файловых запросов */
 #include "ota_update.h"/* POST /api/ota */
@@ -988,8 +989,14 @@ static esp_err_t handle_export_body(httpd_req_t *req, uint32_t gen0) {
     const char *fname = radon_stats_file();
     FILE *f = fopen(fname, "r");
     if (!f) {
-        httpd_resp_send_404(req);
-        httpd_resp_send(req, "история пока пуста", -1);
+        if (errno == ENOENT && radon_stats_mount_error() == 0) {   /* 404 — только при подтверждённом отсутствии файла */
+            httpd_resp_send_404(req);
+            httpd_resp_send(req, "история пока пуста", -1);
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "выгрузка: история не открылась (errno %d, монтирование %d)", errno, radon_stats_mount_error());
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_send(req, "хранилище истории недоступно", -1);
         return ESP_OK;
     }
 
@@ -1166,6 +1173,11 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     
     // Открываем файл
     FILE *f = fopen(radon_stats_file(), "r");
+    if (!f && (errno != ENOENT || radon_stats_mount_error() != 0)) {   /* отказ открытия — не «пусто» */
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_send(req, "{\"error\":\"storage_unavailable\"}", -1);
+    }
     if (!f) {
         // Файл не существует или не открылся — возвращаем пустой ответ
         static char empty_resp[] = "{\"n\":0,\"total\":0,\"rows\":0,\"step\":1,\"points\":[]}";
@@ -1189,6 +1201,11 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     }
     int step = hist_range_step(rows, max);   // шаг прореживания — по СТРОКАМ
     f = fopen(radon_stats_file(), "r");
+    if (!f && (errno != ENOENT || radon_stats_mount_error() != 0)) {   /* отказ открытия — не «пусто» */
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_send(req, "{\"error\":\"storage_unavailable\"}", -1);
+    }
     if (!f) {
         // Файл не существует или не открылся — возвращаем пустой ответ
         static char empty_resp[] = "{\"n\":0,\"total\":0,\"rows\":0,\"step\":1,\"points\":[]}";

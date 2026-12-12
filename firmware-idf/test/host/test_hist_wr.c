@@ -152,11 +152,11 @@ static void t_nothing_helps(void)
     add_point(100, HIST_WR_HIST);
     hist_wr_maint(&O, &F, &S);
     CHECK(F.gc_calls == 3 && F.check_calls == 1, "ничто не помогает: три сборки и одна проверка");
-    CHECK(S.lost == 1 && S.qn == 0 && !S.maint, "ничто не помогает: точка учтена как потерянная");
+    CHECK(S.lost == 0 && S.qn == 1 && S.retry_runs == 1 && !S.maint, "ничто не помогает: точка осталась в очереди, не списана");
     add_point(101, HIST_WR_HIST);
     hist_wr_maint(&O, &F, &S);
     CHECK(F.check_calls == 1 && S.check_runs == 1, "ничто не помогает: проверка раздела не чаще раза за запуск");
-    CHECK(S.lost == 2 && S.fail == 2, "ничто не помогает: вторая потеря тоже учтена");
+    CHECK(S.lost == 0 && S.qn == 2 && S.fail == 1, "ничто не помогает: вторая точка ждёт за непустой очередью, потерь нет");
     CHECK(F.viol == 0 && F.locked == 0, "дисциплина замков: ничто не помогает");
 }
 
@@ -182,8 +182,8 @@ static void t_overflow(void)
     add_point(200, HIST_WR_TEST);
     CHECK(S.lost_test == 1 && S.lost == 20 - HIST_WR_QMAX, "потеря точки замера учтена отдельно от истории");
     hist_wr_maint(&O, &F, &S);
-    CHECK(S.lost == 20 && S.qn == 0, "обслуживание не помогло: вся очередь учтена как потерянная");
-    CHECK(!hist_wr_must_defer(&O, &F, &S), "после обслуживания очередь не держит новые точки");
+    CHECK(S.lost == 20 - HIST_WR_QMAX && S.qn == HIST_WR_QMAX, "обслуживание не помогло: очередь цела, списаны только вытесненные");
+    CHECK(hist_wr_must_defer(&O, &F, &S), "после неудачного обслуживания очередь по-прежнему держит новые точки");
     CHECK(F.viol == 0 && F.locked == 0, "дисциплина замков: переполнение очереди");
 }
 
@@ -195,7 +195,7 @@ static void t_test_file(void)
     add_point(301, HIST_WR_TEST);
     CHECK(F.nw == 1 && S.fail == 1 && S.qn == 1, "отказ файла замера: точка замера в очереди");
     hist_wr_maint(&O, &F, &S);
-    CHECK(S.lost_test == 1 && S.lost == 0, "файл замера так и не записан: счётчик lost_test, история не тронута");
+    CHECK(S.lost_test == 0 && S.lost == 0 && S.qn == 1, "файл замера не записан: точка осталась в очереди, не списана");
     CHECK(F.viol == 0 && F.locked == 0, "дисциплина замков: файл замера");
 }
 

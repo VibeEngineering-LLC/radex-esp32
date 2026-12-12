@@ -1432,7 +1432,7 @@
           heapEl.textContent = formatBytes(system.free_heap);
         }
       }
-      document.getElementById('history-size').textContent = stats.storage && stats.storage.bytes ? formatBytes(stats.storage.bytes) : '—';
+      document.getElementById('history-size').textContent = stats.storage && stats.storage.error ? 'хранилище недоступно (' + stats.storage.error + ')' : (stats.storage && stats.storage.bytes ? formatBytes(stats.storage.bytes) : '—');
       document.getElementById('history-points').textContent = stats.storage && stats.storage.points ? stats.storage.points : '—';
     }
 

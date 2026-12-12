@@ -59,6 +59,8 @@ static long RERR_BYTES;
 static int OPENS;
 static const char *FOPEN_FAIL_PATH;
 static int NVS_OPEN_OK;
+static int HTTP_STATUS;   /* код, выставленный обработчиком: 404 (httpd_resp_send_404) или из httpd_resp_set_status; 0 — не выставлен */
+static int MOUNT_ERR;     /* esp_err_t отказа монтирования хранилища (0 — смонтировано) */
 static int32_t NV_CRL, NV_UD;
 static int8_t NV_RESTR;
 
@@ -78,6 +80,7 @@ static void reset(void)
     FOPEN_FAIL_PATH = 0;
     NVS_OPEN_OK = 0;
     NV_CRL = 0; NV_UD = 0; NV_RESTR = 0;
+    HTTP_STATUS = 0; MOUNT_ERR = 0;
 }
 
 /* ── заглушки httpd ── */
@@ -110,7 +113,13 @@ static inline esp_err_t httpd_resp_send(httpd_req_t *r, const char *b, ssize_t n
 }
 
 static inline esp_err_t httpd_resp_send_404(httpd_req_t *r)
-{ (void)r; return ESP_OK; }
+{ (void)r; HTTP_STATUS = 404; return ESP_OK; }
+
+static inline esp_err_t httpd_resp_set_status(httpd_req_t *r, const char *s)
+{ (void)r; HTTP_STATUS = atoi(s); return ESP_OK; }
+
+static inline int radon_stats_mount_error(void)
+{ return MOUNT_ERR; }
 
 static inline esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t)
 { (void)r; (void)t; return ESP_OK; }
@@ -598,6 +607,29 @@ int main(void) {
         ws_assess_params(&crl, &ud, &restr);
         CHECK(crl == 200 && ud == 30 && restr == 0,
               "параметры оценки: NVS недоступно — дефолты 200/30/0");
+    }
+
+    /* 14. выгрузка и график: отказ открытия не выдаётся за «пусто»; 404 и пустой график — только при подтверждённом ENOENT */
+    {
+        remove("/tmp/two_absent_v145.csv");
+        reset(); F_PATH = "/tmp/two_absent_v145.csv";
+        handle_export_body(&req, GEN);
+        CHECK(HTTP_STATUS == 404 && out_has("история пока пуста"), "выгрузка: файла нет (ENOENT) — 404, история пока пуста");
+        reset(); F_PATH = "/tmp/two_small.csv"; FOPEN_FAIL_PATH = "/tmp/two_small.csv";
+        handle_export_body(&req, GEN);
+        CHECK(HTTP_STATUS == 503 && !out_has("time,radon"), "выгрузка: файл есть, но не открылся (EACCES) — 503, не 404 и не «пусто»");
+        reset(); F_PATH = "/tmp/two_absent_v145.csv"; MOUNT_ERR = -1;
+        handle_export_body(&req, GEN);
+        CHECK(HTTP_STATUS == 503, "выгрузка: хранилище не смонтировано — 503 даже при ENOENT");
+        reset(); F_PATH = "/tmp/two_absent_v145.csv";
+        handle_history_range_body(&req, GEN);
+        CHECK(HTTP_STATUS != 503 && out_has("\"points\":[]"), "график: файла нет (ENOENT) — пустой ответ 200");
+        reset(); F_PATH = "/tmp/two_small.csv"; FOPEN_FAIL_PATH = "/tmp/two_small.csv";
+        handle_history_range_body(&req, GEN);
+        CHECK(HTTP_STATUS == 503 && out_has("storage_unavailable") && !out_has("\"points\":[]"), "график: файл не открылся — 503, не пустой график");
+        reset(); F_PATH = "/tmp/two_absent_v145.csv"; MOUNT_ERR = -1;
+        handle_history_range_body(&req, GEN);
+        CHECK(HTTP_STATUS == 503, "график: хранилище не смонтировано — 503");
     }
 
     reset();

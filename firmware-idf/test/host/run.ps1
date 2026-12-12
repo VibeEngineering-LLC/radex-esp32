@@ -35,6 +35,8 @@ t tsp "" test/host/test_hist_spiffs.c main/hist_merge.c
 t trw "" test/host/test_hist_row.c main/hist_merge.c
 t tsg "" test/host/test_src_gate.c
 t tho "" test/host/test_hist_out.c
+# v1.14.5: main/radon_stats.c whole (unity build) on ESP-IDF stubs test/host/stubs; firmware-only warnings relaxed (IDF flags differ)
+t trs "" test/host/test_rs_behav.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c -std=gnu99 -Wno-unused-variable -Wno-unused-parameter -Wno-sign-compare -Itest/host/stubs -Wl,--wrap=fopen -Wl,--wrap=fsync
 # opt2 (review of opt1, P-3): handler bodies cut verbatim from main/web_server.c and main/radon_stats.c, httpd/NVS/heap stubs
 if sh test/host/ws_extract.sh . /tmp/wsx; then t two "" test/host/test_ws_out.c main/hist_merge.c -I/tmp/wsx -Wl,--wrap=fopen -Wl,--wrap=fclose; else f=$((f+1)); fi
 echo "C-TESTS: built=$n failed=$f"
@@ -61,4 +63,5 @@ node "$here/test_results_table.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += 
 node "$here/test_ota_refuse.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_page_poll.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_chart_raf.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_page_storage.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 exit $f

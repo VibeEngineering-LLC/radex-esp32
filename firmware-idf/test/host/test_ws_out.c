@@ -58,6 +58,7 @@ static int RERR_OPEN;
 static long RERR_BYTES;
 static int OPENS;
 static const char *FOPEN_FAIL_PATH;
+static int FOPEN_FAIL_NTH, FOPEN_FAIL_ERR, FOPEN_PATH_N;   /* отказ только N-го открытия пути (0 — каждого), errno (0 — EACCES) */
 static int NVS_OPEN_OK;
 static int HTTP_STATUS;   /* код, выставленный обработчиком: 404 (httpd_resp_send_404) или из httpd_resp_set_status; 0 — не выставлен */
 static int MOUNT_ERR;     /* esp_err_t отказа монтирования хранилища (0 — смонтировано) */
@@ -77,7 +78,7 @@ static void reset(void)
     ALLOCS = 0; FREES = 0;
     MAXREAD = 0; CAP_READ = 0;
     RERR_OPEN = 0; RERR_BYTES = 0; OPENS = 0;
-    FOPEN_FAIL_PATH = 0;
+    FOPEN_FAIL_PATH = 0; FOPEN_FAIL_NTH = 0; FOPEN_FAIL_ERR = 0; FOPEN_PATH_N = 0;
     NVS_OPEN_OK = 0;
     NV_CRL = 0; NV_UD = 0; NV_RESTR = 0;
     HTTP_STATUS = 0; MOUNT_ERR = 0;
@@ -274,8 +275,8 @@ int __wrap_fclose(FILE *f)
 FILE *__wrap_fopen(const char *p, const char *m)
 {
     OPENS++;
-    if (FOPEN_FAIL_PATH && strcmp(p, FOPEN_FAIL_PATH) == 0) {
-        errno = EACCES;
+    if (FOPEN_FAIL_PATH && strcmp(p, FOPEN_FAIL_PATH) == 0 && (++FOPEN_PATH_N == FOPEN_FAIL_NTH || !FOPEN_FAIL_NTH)) {
+        errno = FOPEN_FAIL_ERR ? FOPEN_FAIL_ERR : EACCES;
         return NULL;
     }
     if (RERR_OPEN && OPENS == RERR_OPEN) {
@@ -630,6 +631,34 @@ int main(void) {
         reset(); F_PATH = "/tmp/two_absent_v145.csv"; MOUNT_ERR = -1;
         handle_history_range_body(&req, GEN);
         CHECK(HTTP_STATUS == 503, "график: хранилище не смонтировано — 503");
+        /* второй проход графика: файл открылся для подсчёта строк, повторное открытие отказало */
+        reset();
+        F_PATH = "/tmp/two_small.csv";
+        FOPEN_FAIL_PATH = "/tmp/two_small.csv";
+        FOPEN_FAIL_NTH = 2;
+        handle_history_range_body(&req, GEN);
+        CHECK(FOPEN_PATH_N == 2 && HTTP_STATUS == 503 &&
+              out_has("{\"error\":\"storage_unavailable\"}") &&
+              !out_has("\"points\""),
+              "график: второе открытие отказало (EACCES) — 503 storage_unavailable, не пустой график");
+        reset();
+        F_PATH = "/tmp/two_small.csv";
+        FOPEN_FAIL_PATH = "/tmp/two_small.csv";
+        FOPEN_FAIL_NTH = 2;
+        FOPEN_FAIL_ERR = ENOENT;
+        MOUNT_ERR = -1;
+        handle_history_range_body(&req, GEN);
+        CHECK(FOPEN_PATH_N == 2 && HTTP_STATUS == 503,
+              "график: второе открытие ENOENT при несмонтированном хранилище — 503");
+        reset();
+        F_PATH = "/tmp/two_small.csv";
+        FOPEN_FAIL_PATH = "/tmp/two_small.csv";
+        FOPEN_FAIL_NTH = 2;
+        FOPEN_FAIL_ERR = ENOENT;
+        handle_history_range_body(&req, GEN);
+        CHECK(FOPEN_PATH_N == 2 && HTTP_STATUS != 503 &&
+              out_has("\"points\":[]"),
+              "график: второе открытие ENOENT (файл убран) — пустой ответ 200");
     }
 
     reset();

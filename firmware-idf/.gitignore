@@ -11,3 +11,8 @@ scripts/secrets_known.txt
 # продукты web/build_page.py (сжатая страница и её ETag).
 web/index.html.gz
 web/index_etag.h
+# компоненты и сводка зависимостей, которые idf.py скачивает при сборке
+managed_components/
+dependencies.lock
+# страница, собранная web/build_page.py
+web/index.html

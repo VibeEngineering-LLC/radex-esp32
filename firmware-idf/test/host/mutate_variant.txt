@@ -1,0 +1,21 @@
+# Мутации USB-варианта (план §10.6). Формат: имя|файл|тест (tot/tgh/tsg)|метка в строке FAIL|sed-программа
+# Запуск в образе espressif/idf:v6.1 из каталога firmware-idf: TABLE=test/host/mutate_variant.txt TARGETS="tot tgh tsg" bash test/host/mutate_xlog.sh
+asset_const|main/ota_gh.h|tgh|asset_usb_ok|s/"%.32s.bin", project/"radex-gw-idf.bin"/
+channel_unchecked|main/ota_check.h|tot|usb_link=false|s/if (strcmp(in, "usb") == 0 \&\& !usb_link) return OTA_IMG_VARIANT;//
+flag_unchecked|main/ota_check.h|tot|без подтверждения|s/^        return OTA_IMG_VARIANT;$/        return OTA_IMG_OK;/
+marker_misread|main/ota_check.h|tot|метка usb|s/if (strncmp(v, "usb", 12) == 0) return "usb";/if (strncmp(v, "usb", 12) == 0) return "ble";/
+old_is_usb|main/ota_check.h|tot|без метки|s/^        return "ble";$/        return "usb";/
+unknown_accepted|main/ota_check.h|tot|чужая метка|s/if (in == NULL) return OTA_IMG_VARIANT;/if (in == NULL) return OTA_IMG_OK;/
+project_renamed|CMakeLists.txt|tsg|имя проекта общее|s/^project(radex-gw-idf)/project(radex-gw-idf-usb)/
+project_check_usb|main/ota_check.h|tot|переход на USB|s/#define OTA_PROJECT     "radex-gw-idf"/#define OTA_PROJECT     "radex-gw-idf-usb"/
+keep_flag_lost|main/CMakeLists.txt|tsg|держит метку|s/^target_link_libraries.*radex_variant_desc.*$//
+marker_section_lost|main/ota_update.c|tsg|метка в описании|s/section(".rodata_custom_desc"), //
+transport_hardcoded|main/ota_update.c|tsg|проверяет канал|s/radex_link_transport() == RADEX_TRANSPORT_USB);/true);/
+gh_crossgrade|main/ota_github.c|tsg|только свой вариант|s/radex_variant_desc.variant, NULL, false)/radex_variant_desc.variant, "usb", true)/
+gh_asset|main/ota_github.c|tsg|файл своего варианта|s/ota_variant_base(radex_variant_desc.variant)/esp_app_get_description()->project_name/
+bt_include_unguarded|main/web_server.c|tsg|esp_bt.h|s/^#include <esp_bt.h>.*$/#endif\n&\n#if CONFIG_BT_ENABLED/
+bt_call_unguarded|main/web_server.c|tsg|esp_ble_|s/^ *if (radex_link_ble_stack_up()) {/#endif\n&\n#if 1/
+bt_route_unguarded|main/web_server.c|tsg|handle_bt_set|s/^.*\.handler = handle_bt_set.*$/#endif\n&\n#if 1/
+journal_h_unguarded|main/ble_radex_journal.h|tsg|esp_gattc_api.h|s/^#include <esp_gattc_api.h>.*$/#endif\n&\n#if CONFIG_BT_ENABLED/
+bleimpl_unguarded|main/radex_link.c|tsg|bleimpl_|s/^#if CONFIG_RADEX_VARIANT_USB.*$/#if CONFIG_OTHER/
+usb_beat_lost|main/radex_link.c|tsg|ota_health_beat|0,/ota_health_beat(OTA_H_LINK);/s///

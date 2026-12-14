@@ -21,6 +21,16 @@
 #include <esp_random.h>/* номер включения для меток p/r */
 #include "net_time.h"/* источник времени платы -> tsrc */
 #include <esp_spiffs.h>
+#include "sdkconfig.h"
+#if CONFIG_RADEX_VARIANT_USB
+#include "xh.h"
+/* Э2.7: SPIFFS в USB-варианте не монтируется — вызовы заглушены, символов SPIFFS в образе нет */
+static inline esp_err_t rs_spiffs_off(void) { return ESP_ERR_NOT_SUPPORTED; }   /* вызов, не выражение без эффекта */
+#define esp_vfs_spiffs_register(c) ((void)(c), rs_spiffs_off())
+#define esp_spiffs_info(l, t, u) ((void)(l), (void)(t), (void)(u), rs_spiffs_off())
+#define esp_spiffs_gc(l, n) ((void)(l), (void)(n), rs_spiffs_off())
+#define esp_spiffs_check(l) ((void)(l), rs_spiffs_off())
+#endif
 #include <esp_partition.h>/* проверка, что раздел истории стёрт целиком (форматирование только тогда) */
 #include <esp_timer.h>/* относительные метки до синхронизации */
 #include <stdlib.h>
@@ -42,6 +52,26 @@ static bool rs_agg_faulty(void) { return s_agg_open_err != 0 && s_agg_open_err !
    здесь больше нет: отладочный переключатель в публикуемой прошивке не нужен. */
 static const char *filename = "/data/radon.csv";
 
+#if CONFIG_RADEX_VARIANT_USB
+#define RS_HAVE() (xh_ready())
+#else
+#define RS_HAVE() (mounted)
+#endif
+/* Э2.6: читатель истории. BLE — файл; USB — поток копии: radon.csv — вся копия, test_<start>.csv — окно замера из NVS. */
+FILE *radon_stats_hist_fopen(const char *path) {
+    if (path == NULL) path = filename;
+#if CONFIG_RADEX_VARIANT_USB
+    if (strcmp(path, filename) == 0) return xh_open(INT64_MIN, INT64_MAX);
+    long long s = 0;
+    int64_t end = 0;
+    if (sscanf(path, "/data/test_%lld.csv", &s) == 1 && s > 0 && xh_test_find((int64_t)s, &end))
+        return xh_open((int64_t)s, end > 0 ? end : INT64_MAX);
+    errno = ENOENT;
+    return NULL;
+#else
+    return fopen(path, "r");
+#endif
+}
 // Формат файла содержит шесть колонок: пять основных и шестую (вес — число исходных измерений в строке),
 // которая присутствует в заголовке и каждой строке. Строки старого формата (пять колонок) читаются, их вес
 // принимается равным единице.
@@ -115,6 +145,8 @@ static void rs_discard_neu(const char *neu, const char *wip);
 static bool rs_swap_file(const char *dst, const char *tmp);   /* безопасная замена: hist_swap.c */
 static bool rs_last_row(const char *path, int64_t *ts, float *v);   /* последняя строка истории */
 #include "hist_agg.h"/* однопроходный агрегат истории для /api/stats */
+#include "dev_session.h"   /* окно оценки: замер пользователя, иначе сеанс прибора, иначе вся история */
+static int64_t s_dev_start;   /* начало сеанса прибора (эпоха платы), 0 — неизвестно; под мьютексом истории */
 /* Дозапись живой точки с восстановлением после отказа SPIFFS (hist_wr.h). Реализована очередь и обслуживание раздела
    в отдельной задаче, однопроходный /api/stats (hist_agg.h). Тела функций — после rs_append_rows. */
 static int rs_wr_write(void *c, hist_wr_item_t *it);
@@ -290,6 +322,16 @@ bool radon_stats_init(void) {
         ESP_LOGE(TAG, "#RADEX-172: не создан мьютекс истории — работа без защиты от гонки");
     }
 
+    #if CONFIG_RADEX_VARIANT_USB
+    {   /* номер включения — как в BLE-ветке ниже */
+        hist_rb_off_t tb[HIST_RB_OFFS];
+        int ntb = rs_rb_offs_load(tb);
+        s_boot_id = esp_random();
+        for (int k = 0; k < 16 && hist_rb_off_find(tb, ntb, s_boot_id); k++) s_boot_id = esp_random();
+    }
+    ESP_LOGI(TAG, "Э2: USB-вариант — SPIFFS не монтируется, история из журнала radexlog (копия в PSRAM)");
+    return true;
+#endif
     esp_vfs_spiffs_conf_t conf = {
         .base_path = "/data",
         .partition_label = "storage",
@@ -404,6 +446,9 @@ static bool rs_ota_refuse(const char *what)
     return true;
 }
 static void radon_stats_add_locked(time_t ts, int64_t dev, float radon, float radon_avg, float temp, float hum) {
+    #if CONFIG_RADEX_VARIANT_USB
+    return;   /* Э2.2: живая точка в историю не идёт — история из архива прибора */
+#endif
     if (!mounted) {   /* (F2): хранилища нет — точка потеряна; прежде без следа, теперь в hist_write.lost */
         rs_wr_lost_inc();
         return;
@@ -895,13 +940,13 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
     out->restricted = restricted;
     out->kp         = -1.0f;
 
-    if (!mounted) {
+    if (!RS_HAVE()) {
         out->verdict = RADON_VERDICT_TOO_SHORT;
         return;
     }
 
     // Читаем весь файл один раз для всех периодов
-    FILE *f = fopen(src, "r");
+    FILE *f = radon_stats_hist_fopen(src);
     if (!f) {
         out->verdict = RADON_VERDICT_TOO_SHORT;
         return;
@@ -1039,7 +1084,7 @@ static void rs_assess_finish(radon_assess_t *out, float sum, uint32_t points, ti
 
 // Формирование JSON-ответа
 static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d, bool restricted) {
-    if (!mounted) {
+    if (!RS_HAVE()) {
         /* u_d_eff здесь равен НЕклампнутому u_d — до этой точки
            никакая оценка не считалась, поэтому "фактически применённого"
            значения ещё нет; отдаём то же число, чтобы фронтенд не увидел
@@ -1057,7 +1102,8 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
        чем ждут другие читатели (5 с). Числа те же: test/host/test_hist_agg.c сверяет агрегат с прежними циклами бит в бит. */
     time_t tstart_raw = radon_stats_test_start_locked();
     time_t tend = radon_stats_test_end_locked();
-    const hist_agg_t *ag = rs_agg_get(tstart_raw, tend);
+    /* оценка по умолчанию — всегда с начала сеанса прибора; отметки замера её не двигают и не обрезают */
+    const hist_agg_t *ag = rs_agg_get((time_t)dev_session_window_from(tstart_raw, s_dev_start), s_dev_start ? 0 : tend);
     if (!ag) {
         return snprintf(buf, len,
             "{\"periods\":{\"d1\":{},\"d7\":{},\"d30\":{},\"d365\":{},\"all\":{}},"
@@ -1078,21 +1124,28 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
     // Статистика хранилища
     struct stat st;
     int bytes = 0;
+    #if CONFIG_RADEX_VARIANT_USB
+    (void)st;
+    bytes = (int)(xh_rows() * 32u);   /* Э2.6: размер — записи журнала в копии; файла нет, stat не нужен */
+#else
     if (stat(filename, &st) == 0) {
         bytes = st.st_size;
     }
+#endif
 
     /* оценка — по окну замера из того же прохода (прежде radon_stats_assess: отдельное чтение файла) */
     radon_assess_t assess;
     const hist_agg_win_t *tw = &ag->w[HA_TEST];
-    rs_assess_finish(&assess, tw->sum, tw->points, (time_t)tw->min_ts, (time_t)tw->max_ts, tstart_raw, c_rl, u_d,
+    rs_assess_finish(&assess, tw->sum, tw->points, (time_t)tw->min_ts, (time_t)tw->max_ts, s_dev_start ? 0 : tstart_raw, c_rl, u_d,
                      restricted);
 
     /* наружу — ЭФФЕКТИВНОЕ начало (явная отметка либо первая годная запись истории — из того же прохода,
        прежде radon_stats_test_start_eff: ещё одно чтение), рядом — было ли оно отмечено человеком.
        отметка конца — страница отличает идущий тест от завершённого. */
-    time_t tstart = tstart_raw > 0 ? tstart_raw : (time_t)ag->first_ts;
+    time_t mstart = tstart_raw > 0 ? tstart_raw : !s_dev_start ? (time_t)ag->first_ts
+                    : (time_t)(tw->points ? tw->min_ts : s_dev_start);   /* сеанс прибора: первая его точка */
     bool   texplicit = tstart_raw > 0;
+    time_t wstart = !s_dev_start ? mstart : (tw->points ? tw->min_ts : s_dev_start);  /* начало окна оценки */
     // Формируем JSON
     return snprintf(buf, len,
         "{\"periods\":{\"d1\":{\"mean\":%.1f,\"points\":%u,\"coverage\":%.2f,\"span\":%u,\"valid\":%s},"
@@ -1108,7 +1161,8 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
            молчит (см. methodTick()). */
         "\"crit1\":%.1f,\"crit2\":%.1f,\"days\":%u,\"c_rl\":%.1f,\"u_d\":%.2f,\"u_d_eff\":%.2f,\"restricted\":%s,\"crit2_met\":%s},"
         "\"storage\":{\"ok\":true,\"bytes\":%d,\"points\":%u},"
-        "\"test\":{\"start\":%lld,\"started\":%s,\"explicit\":%s,\"end\":%lld,\"finished\":%s}}",
+        "\"test\":{\"start\":%lld,\"started\":%s,\"explicit\":%s,\"end\":%lld,\"finished\":%s,"
+        "\"source\":\"%s\",\"dev_start\":%lld,\"mstart\":%lld}}",
         p1.mean, (unsigned)p1.points, p1.coverage, (unsigned)p1.span_sec, p1.valid ? "true" : "false",
         p7.mean, (unsigned)p7.points, p7.coverage, (unsigned)p7.span_sec, p7.valid ? "true" : "false",
         p30.mean, (unsigned)p30.points, p30.coverage, (unsigned)p30.span_sec, p30.valid ? "true" : "false",
@@ -1121,13 +1175,13 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
         (unsigned)assess.days, assess.c_rl, u_d,
         assess.u_d_eff > 0 ? assess.u_d_eff : u_d,   /* оценка не дошла до клампа — эхо введённого, расхождения нет */
         assess.restricted ? "true" : "false", assess.crit2_met ? "true" : "false", (int)bytes, (unsigned)points,
-        (long long) tstart,
-        tstart != 0 ? "true" : "false",
+        (long long) wstart,
+        mstart != 0 ? "true" : "false",
         texplicit ? "true" : "false",
         (long long) tend,
-        tend != 0 ? "true" : "false");
+        tend != 0 ? "true" : "false",
+        s_dev_start ? "device" : texplicit ? "user" : "history", (long long) s_dev_start, (long long) mstart);
 }
-
 // Путь к файлу истории — нужен веб-серверу, чтобы отдать его на скачивание
 // целиком, не пересобирая содержимое.
 const char *radon_stats_file(void) { return filename; }
@@ -1188,6 +1242,10 @@ static bool radon_stats_start_test_locked(void) {
        заключение по методике по-прежнему читает общий файл с фильтром
        from=tstart и работает без файла замера — тот нужен только для защиты
        от «Сброса» и списка на «Графиках». */
+    #if CONFIG_RADEX_VARIANT_USB
+    (void)xh_test_upsert((int64_t)now, 0);   /* Э2.8: замер — запись NVS rtests, файла нет */
+    return true;
+#endif
     char tf[48];
     radon_stats_test_file(now, tf, sizeof(tf));
     if (tf[0]) {
@@ -1206,7 +1264,7 @@ static bool radon_stats_reset_locked(void) {
     /* Раньше "Сброс" удалял общий файл /data/radon.csv целиком, стирая текущий замер и всю историю для "Показаний" и
        "Графиков". Поведение было архитектурно грубым: перезапустить замер без потери всей истории было нельзя. Теперь
        удаляется только файл текущего замера; общий файл истории не трогается. */
-    if (!mounted) {
+    if (!RS_HAVE()) {
         ESP_LOGE(TAG, "Cannot reset: filesystem not mounted");
         return false;
     }
@@ -1216,7 +1274,11 @@ static bool radon_stats_reset_locked(void) {
         char tf[48];
         radon_stats_test_file(start, tf, sizeof(tf));
         radon_stats_bump_generation();   /* файл замера исчезает */
+        #if CONFIG_RADEX_VARIANT_USB
+        if (!xh_test_del((int64_t)start)) {
+#else
         if (tf[0] && remove(tf) != 0) {
+#endif
             /* Файла может не быть, если start_test() не смог его создать
                (см. её собственный ESP_LOGW) - это не повод отказывать в
                сбросе, метку NVS всё равно нужно снять. */
@@ -1350,7 +1412,7 @@ static bool radon_stats_finish_test_commit(time_t start, time_t end)
    лишь досоздаёт файл замеру, шедшему по умолчанию. */
 static bool radon_stats_finish_test_locked(void)
 {
-    if (!mounted) {
+    if (!RS_HAVE()) {
         ESP_LOGE(TAG, "нельзя завершить тест: хранилище не смонтировано");
         return false;
     }
@@ -1376,6 +1438,9 @@ static bool radon_stats_finish_test_locked(void)
     if (radon_stats_test_snapshot(&snap_points) <= 0) {
         ESP_LOGW(TAG, "снимок замера не сделан — завершаем по имеющемуся файлу");
     }
+    #if CONFIG_RADEX_VARIANT_USB
+    (void)xh_test_close((int64_t)start, (int64_t)now);   /* Э2.8: конец замера в NVS rtests */
+#endif
     return radon_stats_finish_test_commit(start, now);
 }
 
@@ -1385,13 +1450,13 @@ static time_t radon_stats_test_start_eff_locked(void)
 {
     time_t s = radon_stats_test_start();
     if (s > 0) return s;
-    if (!mounted) return 0;
-    FILE *f = fopen(filename, "r");
+    if (!RS_HAVE()) return 0;
+    FILE *f = radon_stats_hist_fopen(filename);
     if (!f) return 0;
     char line[128]; radon_row_t row; time_t first = 0;
     if (fgets(line, sizeof(line), f)) {          /* заголовок */
         while (fgets(line, sizeof(line), f)) {
-            if (radon_csv_parse(line, &row) && is_valid_time(row.ts)) {
+            if (radon_csv_parse(line, &row) && is_valid_time(row.ts) && row.ts >= (time_t)s_dev_start) {
                 first = row.ts; break;
             }
         }
@@ -1415,11 +1480,17 @@ void radon_stats_test_file(time_t start, char *out, size_t out_sz)
    меткой, но архивные файлы прошлых замеров NVS не касаются вовсе). */
 static int radon_stats_tests_list_json_locked(char *buf, size_t len) {
     if (!buf || len == 0) return -1;
-    if (!mounted) {
+    if (!RS_HAVE()) {
         int n = snprintf(buf, len, "[]");
         return (n < 0 || (size_t)n >= len) ? -1 : n;
     }
 
+    #if CONFIG_RADEX_VARIANT_USB
+    {   /* Э2.8: список — NVS rtests; «идёт» — по тому же правилу, что ниже */
+        time_t act = radon_stats_test_end_locked() > 0 ? 0 : radon_stats_test_start_eff_locked();
+        return xh_tests_list_json(buf, len, (int64_t)act);
+    }
+#endif
     DIR *d = opendir("/data");
     if (!d) return -1;   /* каталог не открылся — отказ (обработчик отвечает 500), а не пустой список */
 
@@ -1462,8 +1533,9 @@ static int radon_stats_tests_list_json_locked(char *buf, size_t len) {
         if (!fgets(line, sizeof(line), f)) { fclose(f); continue; }   /* пустой файл, даже заголовка нет */
 
         bool is_active = (active > 0 && (time_t)start_epoch == active);
-        const hist_agg_t *ag = is_active ? rs_agg_get(radon_stats_test_start_locked(), 0) : NULL;
-
+        time_t mfrom = radon_stats_test_start_locked();
+        const hist_agg_t *ag = is_active
+            ? rs_agg_get(mfrom > 0 ? mfrom : (time_t)s_dev_start, 0) : NULL;
         hist_cnt_t fc = {0};
         if (ag == NULL) {
             tcc_key_t k = { .start = start_epoch, .gen = radon_stats_generation() };
@@ -1533,7 +1605,7 @@ static int radon_stats_test_points_json_locked(time_t start, char *buf, size_t l
     char tf[48];
     radon_stats_test_file(start, tf, sizeof(tf));
     if (!tf[0]) return -1;
-    FILE *f = fopen(tf, "r");
+    FILE *f = radon_stats_hist_fopen(tf);
     if (!f) return -1;   /* файла с таким start не существует */
 
     char line[128];
@@ -1564,7 +1636,7 @@ static int radon_stats_test_points_json_locked(time_t start, char *buf, size_t l
         if (step < 1) step = 1;
     }
 
-    f = fopen(tf, "r");
+    f = radon_stats_hist_fopen(tf);
     if (!f) return -1;
     fgets(line, sizeof(line), f);   /* заголовок пропускаем повторно */
 
@@ -1616,6 +1688,9 @@ static int radon_stats_test_points_json_locked(time_t start, char *buf, size_t l
    он до 2 МБ. */
 static float radon_stats_last_radon_locked(void)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    { xh_row_t lr; return xh_last(&lr) ? lr.oa : NAN; }   /* Э2.6: последняя строка копии */
+#endif
     if (!mounted) return NAN;
     FILE *f = fopen(filename, "r");
     if (!f) return NAN;
@@ -2081,6 +2156,13 @@ time_t radon_stats_test_start(void)
     return result;
 }
 
+void radon_stats_set_dev_session(int64_t start)
+{
+    if (!radon_stats_lock(RS_LOCK_MS_READ))
+        return; // занято — повторится на следующем опросе прибора
+    s_dev_start = start;
+    radon_stats_unlock();
+}
 time_t radon_stats_test_start_eff(void)
 {
     if (!radon_stats_lock(RS_LOCK_MS_READ)) {
@@ -2262,6 +2344,10 @@ static bool radex_csv_parse(const char *line, radon_row_t *out) {
 
 bool radon_stats_import_begin(void)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    if (rs_ota_refuse("импорт")) return false;
+    return xh_imp_begin();   /* Э2.9: буфер в PSRAM */
+#endif
     if (!mounted) return false;
     if (s_import_f != NULL) return false;
     if (rs_ota_refuse("импорт")) return false;   /* (3.4) */
@@ -2277,7 +2363,11 @@ bool radon_stats_import_begin(void)
 
 bool radon_stats_import_line(const char *line)
 {
+#if CONFIG_RADEX_VARIANT_USB
+    if (!xh_imp_active()) return false;   /* Э2.9 */
+#else
     if (s_import_f == NULL) return false;
+#endif
     if (line == NULL || line[0] == '\0' || line[0] == '#') return true;
 
     radon_row_t row;
@@ -2306,16 +2396,22 @@ bool radon_stats_import_line(const char *line)
     /* Записываем в файл в каноническом виде. Вход может быть пятиколоночным
        (выгрузка со старой платы) — на выходе он всегда шестиколоночный. */
     hist_tag_import(row.src, (int64_t)row.ts);   /* номера включений чужого файла не наши — метки p/r обезличить */
+    #if CONFIG_RADEX_VARIANT_USB
+    if (!xh_imp_add((int64_t)row.ts, row.radon, row.radon_avg, row.temp, row.hum)) return false;
+#else
     radon_csv_write_row(s_import_f, &row, (unsigned)row.w);
-
     if (ferror(s_import_f)) return false;
-
+#endif
     s_import_rows++;
     return true;
 }
 
 void radon_stats_import_abort(void)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    xh_imp_abort();
+    return;
+#endif
     if (s_import_f != NULL) {
         (void)fsg_close_write(s_import_f);
         s_import_f = NULL;
@@ -2326,6 +2422,9 @@ void radon_stats_import_abort(void)
 
 int radon_stats_import_commit(void)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    { int k = xh_imp_commit(NULL, NULL); return k < 0 ? -1 : k; }   /* Э2.9: строк добавлено */
+#endif
     if (s_import_f == NULL) return -1;
 
     bool imp_ok = fsg_close_write(s_import_f) == 0;   /* запись временного файла подтверждена до замены истории */
@@ -2404,6 +2503,11 @@ int radon_stats_test_label_get(time_t start, char *out, size_t out_sz)
     if (!out || out_sz == 0) return -1;
     out[0] = '\0';
 
+    #if CONFIG_RADEX_VARIANT_USB
+    if (out != NULL && out_sz > 0) out[0] = 0;
+    if (start <= 0 || out == NULL) return 0;
+    return xh_test_label_get((int64_t)start, out, out_sz);
+#endif
     if (!mounted || start <= 0) return 0;
 
     FILE *f = fopen(labels_file, "r");
@@ -2428,6 +2532,9 @@ int radon_stats_test_label_get(time_t start, char *out, size_t out_sz)
 
 bool radon_stats_test_label_set(time_t start, const char *label)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    return start > 0 && label != NULL && xh_test_label_set((int64_t)start, label);
+#endif
     if (!mounted || start <= 0) return false;
 
     char clean[RADON_LABEL_MAX + 1];
@@ -2494,6 +2601,15 @@ time_t radon_stats_test_snapshot(uint32_t *points_out) {
         *points_out = 0;
     }
 
+    #if CONFIG_RADEX_VARIANT_USB
+    {   /* Э2.8: «сохранить замер» — запись NVS {начало, идёт} */
+        time_t st0 = radon_stats_test_start_eff();
+        if (st0 <= 0) return 0;
+        if (xh_test_upsert((int64_t)st0, 0) != 0) return 0;
+        if (points_out != NULL) *points_out = xh_count((int64_t)st0, INT64_MAX);
+        return st0;
+    }
+#endif
     if (!mounted) {
         return 0;
     }
@@ -2575,6 +2691,17 @@ time_t radon_stats_import_commit_as_test(int *rows_out) {
         *rows_out = 0;
     }
 
+    #if CONFIG_RADEX_VARIANT_USB
+    {   /* Э2.9: импорт в копию + замер {первая, последняя метка} в NVS */
+        int64_t first = 0, last = 0;
+        int k = xh_imp_commit(&first, &last);
+        if (k < 0 || first <= 0) return 0;
+        if (xh_test_upsert(first, last) != 0) return 0;
+        radon_stats_bump_generation();
+        if (rows_out != NULL) *rows_out = k;
+        return (time_t)first;
+    }
+#endif
     if (s_import_f == NULL) {
         return 0;
     }
@@ -2651,7 +2778,7 @@ time_t radon_stats_import_commit_as_test(int *rows_out) {
    обойти подтверждение. */
 bool radon_stats_test_delete(time_t start)
 {
-    if (!mounted || start <= 0) {
+    if (!RS_HAVE() || start <= 0) {
         return false;
     }
 
@@ -2680,7 +2807,11 @@ bool radon_stats_test_delete(time_t start)
         return false;
     }
 
+    #if CONFIG_RADEX_VARIANT_USB
+    int result = xh_test_del((int64_t)start) ? 0 : -1;
+#else
     int result = remove(tf);
+#endif
 
     radon_stats_unlock();
     radon_stats_test_label_set(start, "");
@@ -3256,11 +3387,17 @@ static bool s_agg_ok;
 static const hist_agg_t *rs_agg_get(time_t t_from, time_t t_to)
 {
     struct stat st;
-    hist_agg_key_t k = { radon_stats_generation(), stat(filename, &st) == 0 ? (int64_t)st.st_size : -1, (int64_t)t_from,
+    #if CONFIG_RADEX_VARIANT_USB
+    (void)st;
+    int64_t rs_sz = (int64_t)xh_rows();   /* Э2.6: ключ кэша — поколение и число строк копии */
+#else
+    int64_t rs_sz = stat(filename, &st) == 0 ? (int64_t)st.st_size : -1;
+#endif
+    hist_agg_key_t k = { radon_stats_generation(), rs_sz, (int64_t)t_from,
                          (int64_t)t_to, (int64_t)time(NULL) };
     if (s_agg_ok && hist_agg_fresh(&s_agg_key, &k)) return &s_agg;
     s_agg_open_err = 0;
-    FILE *f = fopen(filename, "r");
+    FILE *f = radon_stats_hist_fopen(filename);
     if (!f) {
         s_agg_open_err = errno;   /* ENOENT — файла нет; иное — отказ, не «пусто» */
         return NULL;
@@ -3292,6 +3429,23 @@ bool radon_stats_hist_space(radon_hist_space_t *out)
 {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
+    #if CONFIG_RADEX_VARIANT_USB
+    {   /* Э2.6: строки копии, записи журнала, ёмкость кольца */
+        out->file_bytes = (size_t)xh_rows() * 32u;
+        out->fs_total = (size_t)XLOG_CAP * 32u;
+        out->fs_used = out->file_bytes;
+        time_t act = 0;
+        if (radon_stats_lock(RS_LOCK_MS_READ)) {
+            act = radon_stats_test_end_locked() > 0 ? 0 : radon_stats_test_start();
+            radon_stats_unlock();
+        }
+        if (act > 0) {
+            out->test_start = act;
+            out->test_bytes = (size_t)xh_count((int64_t)act, INT64_MAX) * 32u;
+        }
+        return xh_ready();
+    }
+#endif
     if (!mounted) return false;
     struct stat st;
     if (stat(filename, &st) == 0) out->file_bytes = (size_t)st.st_size;

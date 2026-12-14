@@ -670,6 +670,79 @@ static void t_thin(void)
           "прореживание: без отказа — история прорежена");
 }
 
+/* Тест сеанса прибора: история, device-override, сброс, поздний старт, явный замер пользователя */
+static void t_dev_session(void)
+{
+    char b[8192];
+    char want[96];
+
+    /* 1 — история, dev_session не задан */
+    t_reset();
+    t_hist(20, T0, 60);
+    radon_stats_set_dev_session(0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(want, sizeof want, "\"test\":{\"start\":%lld,", (long long)T0);
+    CHECK(strstr(b, want) != NULL, "hist: start==T0");
+    CHECK(strstr(b, "\"source\":\"history\"") != NULL, "hist: source==history");
+
+    /* 2 — device-сеанс задан */
+    radon_stats_set_dev_session(T0 + 600);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(want, sizeof want, "\"test\":{\"start\":%lld,", (long long)(T0 + 600));
+    CHECK(strstr(b, want) != NULL, "dev: start==T0+600");
+    CHECK(strstr(b, "\"source\":\"device\"") != NULL, "dev: source==device");
+    CHECK(radon_stats_test_start_eff() == (time_t)(T0 + 600), "dev: eff_start==T0+600");
+
+    /* 3 — сброс на приборе: кэш не держит старое значение */
+    radon_stats_set_dev_session(T0 + 900);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(want, sizeof want, "\"test\":{\"start\":%lld,", (long long)(T0 + 900));
+    CHECK(strstr(b, want) != NULL, "reset: start==T0+900");
+
+    /* 4 — сеанс начался после всех записей */
+    radon_stats_set_dev_session(T0 + 3000);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(want, sizeof want, "\"test\":{\"start\":%lld,", (long long)(T0 + 3000));
+    CHECK(strstr(b, want) != NULL, "late: start==T0+3000");
+    CHECK(strstr(b, "\"source\":\"device\"") != NULL, "late: source==device");
+    CHECK(radon_stats_test_start_eff() == (time_t)0, "late: eff_start==0");
+
+    /* Сценарий 5: замера пользователя, начало = T0+600, источник device */
+    radon_stats_set_dev_session(T0 + 600);
+    CHECK(radon_stats_start_test(), "user: start_test ok");
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+
+    snprintf(want, sizeof want, "\"test\":{\"start\":%lld,", (long long)(T0 + 600));
+    CHECK(strstr(b, want) != NULL, "user: start at dev session");
+    CHECK(strstr(b, "\"source\":\"device\"") != NULL, "user: source device");
+    CHECK(strstr(b, "\"explicit\":true") != NULL, "user: explicit true");
+    CHECK(strstr(b, "\"c\":0.0,") == NULL, "user: c not zero");
+
+    snprintf(want, sizeof want, "\"mstart\":%lld}", (long long)(T0 + 600));
+    CHECK(strstr(b, want) == NULL, "user: no mstart set");
+    CHECK(strstr(b, "\"mstart\":0}") == NULL, "user: no mstart zero");
+
+    /* Сценарий 6: замер завершён, записи позже конца замера */
+    CHECK(radon_stats_finish_test(), "done: finish_test ok");
+    t_hist(20, T0 + 8000, 60);
+    radon_stats_set_dev_session(T0 + 600);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+
+    CHECK(strstr(b, "\"finished\":true") != NULL, "done: finished true");
+    CHECK(strstr(b, "\"c\":0.0,") == NULL, "done: c not zero");
+    snprintf(want, sizeof want, "\"start\":%lld,", (long long)(T0 + 8000));
+    CHECK(strstr(b, want) != NULL, "done: start = first point");
+    /* Сценарий 7: сессия устройства снята — прежнее поведение */
+    radon_stats_set_dev_session(0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+
+    CHECK(strstr(b, "\"c\":0.0,") != NULL, "nodev: c zero");
+    CHECK(strstr(b, "\"source\":\"user\"") != NULL, "nodev: source user");
+
+    /* Очистка состояния */
+    radon_stats_set_dev_session(0);
+    t_reset();
+}
 /* === Точка входа === */
 
 int main(void)
@@ -693,6 +766,7 @@ int main(void)
     t_snapshot();
     t_mrg();
     t_thin();
+    t_dev_session();
     t_reset();
     printf("test_rs_behav: %d fail(s)\n", fails);
     return fails;

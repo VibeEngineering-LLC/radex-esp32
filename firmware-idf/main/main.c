@@ -5,6 +5,7 @@
 //  до web-сервера; BLE запускается последним, потому что дальше он живёт
 //  своей задачей и переподключается сам.
 // ══════════════════════════════════════════════════════════════════════════
+#include "sdkconfig.h"
 #include "net_config.h"
 #include "ble_radex.h"
 #include "radex_data.h"
@@ -18,6 +19,8 @@
 #include "radex_link.h"/* часы прибора для живой точки истории */
 #include "http_io_gate.h"/* */
 #include "hist_rebase.h"/* пауза переноса меток после отказа записи */
+#include "ota_github.h"
+#include "xlog.h"/* Э1: журнал дозаписи radexlog */
 #include "ota_update.h"/* подтверждение образа после прошивки по сети */
 
 #include <esp_log.h>
@@ -70,6 +73,10 @@ static void on_measurement(uint16_t handle, float value)
             // расчёты средних за периоды.
             int64_t dev = 0;   // часы прибора — только по USB; 0 — неизвестны
             if (!radex_usb_dev_clock_epoch(&dev)) dev = 0;
+            /* Э1: журнал radexlog — до SPIFFS и независимо от него (стенд записи сюда не попадает) */
+#if !CONFIG_RADEX_VARIANT_USB   /* Э2.2: USB-вариант LIVE не пишет — история из архива прибора */
+            xlog_add_live(time(NULL), dev, d.radon_last, d.radon_avg, d.temperature, d.humidity);
+#endif
             radon_stats_add(time(NULL), dev, d.radon_last, d.radon_avg,
                             d.temperature, d.humidity);
         }
@@ -268,6 +275,8 @@ void app_main(void)
     if (!radon_stats_init()) {
         ESP_LOGW(TAG, "хранилище истории недоступно — показания не сохраняются");
     }
+    /* Э1: журнал radexlog. Диагностика Э0 (xlog_probe_run, полное чтение 4+4 МиБ, ~7 с) из запуска убрана. */
+    xlog_start();
     /* poll_cycle_init ОБЯЗАН идти ПОСЛЕ монтирования хранилища —
        он читает последнее записанное значение, чтобы после перезагрузки не
        принять повтор за новое измерение. Стоял раньше, файловой системы ещё
@@ -279,6 +288,7 @@ void app_main(void)
     wifi_provision_if_empty();
     wifi_manager_init();
     ota_health_start();   /* Задача подтверждения образа: выполняется после менеджера сети, читает его группу событий. */
+    ota_github_start();   /* проверка релизов GitHub; установка только по кнопке */
     /* шаг Б: Improv Serial поднимается ПОСЛЕ менеджера сети — ему
        нужен готовый STA-интерфейс, — и работает в любом режиме: в портале он и
        нужен больше всего, а на настроенной плате позволяет сменить сеть по
@@ -330,9 +340,9 @@ void app_main(void)
     // когда пользователь подключается к точке доступа и грузит страницу настройки.
     // Прибор в этот момент и не нужен: после сохранения сети плата перезагрузится.
     if (wifi_manager_mode() == NET_MODE_SETUP) {
-        ESP_LOGW(TAG, "режим настройки: BLE не запускаю, эфир отдан точке доступа");
+        ESP_LOGW(TAG, "режим настройки: связь с прибором не запускаю, эфир отдан точке доступа");
     } else {
-        ESP_LOGI(TAG, "запускаю BLE-клиент к прибору");
+        ESP_LOGI(TAG, "запускаю связь с прибором");
         ble_radex_start(on_measurement);
         /* (R1): живость связи с прибором отмечает каждый круг link_task (radex_link.c), не этот разовый вызов */
     }

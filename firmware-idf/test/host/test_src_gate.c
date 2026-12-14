@@ -53,6 +53,231 @@ static int has(const char *b, const char *tok)
     return b && strstr(b, tok) != NULL;
 }
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct u_lvl {
+    char line[512];
+    int branch;
+};
+
+/*
+ * Считает строки src, содержащие tok, не находящиеся под защитой
+ * препроцессорных директив, заданных в on_if / on_else.
+ * Возвращает -1, если src == NULL или tok не найден нигде.
+ */
+static int unguarded(const char *src, const char *tok,
+                     const char *on_if, const char *on_else)
+{
+    if (src == NULL)
+        return -1;
+
+    struct u_lvl stack[32];
+    int depth = 0;
+    int count = 0;
+    int tok_seen = 0;
+
+    const char *p = src;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : (size_t)strlen(p);
+
+        /* Убираем ведущие пробелы и табы */
+        const char *ls = p;
+        while (ls < p + len && (*ls == ' ' || *ls == '\t'))
+            ls++;
+        size_t slen = (size_t)((p + len) - ls);
+        const char *line = ls;
+
+        /* Пропускаем строки-комментарии: //, блок-комментарий, продолжение */
+        if (slen >= 2 && line[0] == '/' && line[1] == '/')
+            goto next_line;
+        if (slen >= 2 && line[0] == '/' && line[1] == '*')
+            goto next_line;
+        if (slen >= 1 && line[0] == '*')
+            goto next_line;
+
+        /* Директивы препроцессора: ведём стек уровней */
+        if (line[0] == '#' && slen >= 2 && strncmp(line, "#include", 8) != 0) {   /* #include проверяется как код */
+            if (strncmp(line, "#ifndef", 7) == 0) {
+                if (depth < 32) {
+                    size_t cl = slen < 511 ? slen : 511;
+                    memcpy(stack[depth].line, line, cl);
+                    stack[depth].line[cl] = '\0';
+                    stack[depth].branch = 0;
+                    depth++;
+                }
+            }
+            else if (strncmp(line, "#ifdef", 6) == 0) {
+                if (depth < 32) {
+                    size_t cl = slen < 511 ? slen : 511;
+                    memcpy(stack[depth].line, line, cl);
+                    stack[depth].line[cl] = '\0';
+                    stack[depth].branch = 0;
+                    depth++;
+                }
+            }
+            else if (strncmp(line, "#if ", 4) == 0 ||
+                     (slen == 3 && strncmp(line, "#if", 3) == 0)) {
+                if (depth < 32) {
+                    size_t cl = slen < 511 ? slen : 511;
+                    memcpy(stack[depth].line, line, cl);
+                    stack[depth].line[cl] = '\0';
+                    stack[depth].branch = 0;
+                    depth++;
+                }
+            }
+            else if (strncmp(line, "#else", 5) == 0) {
+                if (depth > 0)
+                    stack[depth - 1].branch = 1;
+            }
+            else if (strncmp(line, "#elif", 5) == 0) {
+                if (depth > 0)
+                    stack[depth - 1].branch = 1;
+            }
+            else if (strncmp(line, "#endif", 6) == 0) {
+                if (depth > 0)
+                    depth--;
+            }
+            goto next_line;
+        }
+
+        /* Поиск tok в строке; хвост после // не учитываем (кроме URL) */
+        {
+            size_t eff = slen;
+            const char *q = line;
+            while (q < line + slen) {
+                if (q[0] == '/' && q + 1 < line + slen && q[1] == '/') {
+                    if (q > line && q[-1] == ':') {
+                        q += 2;
+                        continue;
+                    }
+                    eff = (size_t)(q - line);
+                    break;
+                }
+                q++;
+            }
+
+            if (eff > 0 && tok[0] != '\0' && strlen(tok) <= eff) {
+                char buf[4096];
+                size_t blen = eff < sizeof(buf) - 1 ? eff : sizeof(buf) - 1;
+                memcpy(buf, line, blen);
+                buf[blen] = '\0';
+                if (strstr(buf, tok) != NULL) {
+                    tok_seen = 1;
+                    /* Защищена ли строка хотя бы одним уровнем стека */
+                    int protected_ = 0;
+                    for (int i = 0; i < depth; i++) {
+                        int prot = 0;
+                        if (on_if != NULL && stack[i].branch == 0 &&
+                            strncmp(stack[i].line, on_if, strlen(on_if)) == 0)
+                            prot = 1;
+                        if (on_else != NULL && stack[i].branch == 1 &&
+                            strncmp(stack[i].line, on_else, strlen(on_else)) == 0)
+                            prot = 1;
+                        if (prot) {
+                            protected_ = 1;
+                            break;
+                        }
+                    }
+                    if (!protected_)
+                        count++;
+                }
+            }
+        }
+
+next_line:
+        if (nl)
+            p = nl + 1;
+        else
+            break;
+    }
+
+    if (!tok_seen)
+        return -1;
+    return count;
+}
+
+/*
+ * Тест изоляции вариантов BT и USB в исходниках проекта.
+ * Проверяет, что BT-специфичный код закрыт под CONFIG_BT_ENABLED,
+ * USB-специфичный — под !CONFIG_RADEX_VARIANT_USB, и что
+ * OTA-обновление не переходит на чужой вариант без проверки канала.
+ */
+static void t_variant(void)
+{
+    char *w = slurp("main/web_server.c");
+    char *j = slurp("main/ble_radex_journal.h");
+    char *l = slurp("main/radex_link.c");
+    char *g = slurp("main/ota_github.c");
+    char *o = slurp("main/ota_update.c");
+
+    /* BT-зависимые токены в web_server закрыты под CONFIG_BT_ENABLED */
+    CHECK(unguarded(w, "esp_ble_", "#if CONFIG_BT_ENABLED", NULL) == 0,
+          "вариант: esp_ble_ должен быть под CONFIG_BT_ENABLED");
+    CHECK(unguarded(w, "esp_bt.h", "#if CONFIG_BT_ENABLED", NULL) == 0,
+          "вариант: esp_bt.h должен быть под CONFIG_BT_ENABLED");
+
+    /* USB-специфичные обработчики закрыты под !CONFIG_RADEX_VARIANT_USB */
+    CHECK(unguarded(w, ".handler = handle_bt_set",
+                    "#if !CONFIG_RADEX_VARIANT_USB", NULL) == 0,
+          "вариант: handle_bt_set вне USB-ветки");
+    CHECK(unguarded(w, ".handler = handle_scan",
+                    "#if !CONFIG_RADEX_VARIANT_USB", NULL) == 0,
+          "вариант: handle_scan вне USB-ветки");
+    CHECK(unguarded(w, ".handler = handle_target }",
+                    "#if !CONFIG_RADEX_VARIANT_USB", NULL) == 0,
+          "вариант: handle_target } вне USB-ветки");
+    CHECK(unguarded(w, ".handler = handle_target_clear",
+                    "#if !CONFIG_RADEX_VARIANT_USB", NULL) == 0,
+          "вариант: handle_target_clear вне USB-ветки");
+
+    /* BT-заголовки в журнале закрыты под CONFIG_BT_ENABLED */
+    CHECK(unguarded(j, "esp_gattc_api.h", "#if CONFIG_BT_ENABLED", NULL) == 0,
+          "вариант: esp_gattc_api.h вне BT-защиты");
+    CHECK(unguarded(j, "esp_gattc_cb_event_t", "#if CONFIG_BT_ENABLED", NULL) == 0,
+          "вариант: esp_gattc_cb_event_t вне BT-защиты");
+
+    /* bleimpl_ в radex_link закрыт либо в USB-ветке, либо в BT-ветке */
+    CHECK(unguarded(l, "bleimpl_",
+                    "#if !CONFIG_RADEX_VARIANT_USB",
+                    "#if CONFIG_RADEX_VARIANT_USB") == 0,
+          "вариант: bleimpl_ вне защиты вариантов");
+
+    /* ota_health_beat(OTA_H_LINK) ровно по одной в каждом варианте связи */
+    {
+        int cnt = 0;
+        const char *tmp = l;
+        const char *needle = "ota_health_beat(OTA_H_LINK)";
+        size_t nlen = strlen(needle);
+        while ((tmp = strstr(tmp, needle)) != NULL) {
+            cnt++;
+            tmp += nlen;
+        }
+        CHECK(cnt == 2,
+              "вариант: ota_health_beat(OTA_H_LINK) должна встречаться 2 раза");
+    }
+
+    char *top = slurp("CMakeLists.txt");
+    char *mc = slurp("main/CMakeLists.txt");
+    { char *ic = body(g, "static void do_install(void)\n{");
+      CHECK(has(ic,"ota_image_check_variant(buf, fill,") && has(ic,"radex_variant_desc.variant, NULL, false)"),
+            "вариант: GitHub берёт только свой вариант");
+    }
+    CHECK(has(g,"ota_variant_base(radex_variant_desc.variant)"),
+          "вариант: GitHub качает файл своего варианта");
+    CHECK(has(o,"ota_image_check_variant(buf, fill,") && has(o,"own, xg,"),
+          "вариант: ручная загрузка проверяет метку и crossgrade");
+    CHECK(has(o,"radex_link_transport() == RADEX_TRANSPORT_USB);"),
+          "вариант: переход на USB проверяет канал USB");
+    CHECK(has(o,"section(\".rodata_custom_desc\")"),
+          "вариант: метка в описании образа");
+    CHECK(has(mc,"\"-u radex_variant_desc\""),
+          "вариант: -u radex_variant_desc держит метку");
+    CHECK(has(top,"\nproject(radex-gw-idf)") && !has(top,"project(radex-gw-idf-usb)"),
+          "вариант: имя проекта общее для обоих вариантов");
+}
 int main(void)
 {
     char *m = slurp("main/main.c"), *w = slurp("main/wifi_manager.c"), *o = slurp("main/ota_update.c");
@@ -285,7 +510,7 @@ int main(void)
     CHECK(g12_r2 && g12_r4 && g12_r6 && (!g12_r1 || g12_r1 < g12_r2) && (!g12_r3 || g12_r3 < g12_r4) && (!g12_r5 || g12_r5 < g12_r6),
           "OTA rc12: отказ раньше работы — уплотнение, импорт, слияние истории");
     char *i3_tl = body(r, "static int radon_stats_tests_list_json_locked(char *buf, size_t len) {");
-    CHECK(i3_tl && strstr(i3_tl, "const hist_agg_t *ag = is_active ? rs_agg_get(radon_stats_test_start_locked(), 0) : NULL;") &&
+    CHECK(i3_tl && strstr(i3_tl, "? rs_agg_get(mfrom > 0 ? mfrom : (time_t)s_dev_start, 0) : NULL;") &&
           strstr(i3_tl, "hist_agg_test_counts(ag, is_active, &fc,"),
           "issue #3: числа идущего замера в списке — из агрегата истории (окно заключения), не из файла-снимка");
     char *c1h = slurp("main/radon_stats.h");
@@ -312,6 +537,22 @@ int main(void)
     const char *f2t = f2b ? strstr(f2b, "hist_range_tail(") : NULL, *f2z = f2b ? strstr(f2b, "httpd_resp_send_chunk(req, NULL, 0)") : NULL;
     CHECK(f2e && f2g && f2t && f2z && f2e < f2g && f2g < f2t && f2t < f2z && has(f2b, "if (sent < 0) {"),
           "opt1 (F2): график — точки пачками; отказ отправки и смена поколения обрывают ответ до закрытия JSON");
+    {   /* Э1: журнал radexlog */
+        char *om = body(m, "static void on_measurement(");
+        const char *xa = om ? strstr(om, "xlog_add_live(") : NULL, *ra = om ? strstr(om, "radon_stats_add(") : NULL;
+        CHECK(xa && ra && xa < ra, "Э1: в on_measurement xlog_add_live стоит раньше radon_stats_add");
+        char *xc = slurp("main/xlog.c");
+        int ns = 0, nb = 0;
+        for (const char *q = xc; q && (q = strstr(q, "nvs_set")) != NULL; q++) ns++;
+        for (const char *q = xc; q && (q = strstr(q, "nvs_set_u16(h, \"boot\"")) != NULL; q++) nb++;
+        int nx = 0;   /* Э2.3: счётчик переформатирований xl_rst (только USB) */
+        for (const char *q = xc; q && (q = strstr(q, "nvs_set_u32(h, \"xl_rst\"")) != NULL; q++) nx++;
+        CHECK(xc && !has(xc, "fopen") && !has(xc, "\"/data") && ns == nb + nx && nb >= 1 && nx <= 1,
+              "Э1/Э2: в xlog.c нет fopen и \"/data\", nvs_set — только ключи boot и xl_rst");
+        CHECK(!has(r, "xlog_"), "Э1: radon_stats.c не зовёт xlog_ (журнал не зависит от SPIFFS-модуля)");
+        CHECK(!has(m, "xlog_probe_run("), "Э1: диагностика Э0 (полное чтение областей) из запуска убрана");
+    }
+    t_variant();
     printf("test_src_gate: %d fail(s)\n", fails);
     return fails;
 }

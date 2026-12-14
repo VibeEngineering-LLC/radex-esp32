@@ -74,7 +74,11 @@ static void publish_discovery(void)
     publish_one_discovery("radon_avg", "Радон, среднее",     "Bq/m³", NULL,          "radon_avg");
     publish_one_discovery("temp",      "Температура",        "°C",    "temperature", "temperature");
     publish_one_discovery("hum",       "Влажность",          "%",     "humidity",    "humidity");
+#if CONFIG_RADEX_VARIANT_USB   // значение — RSSI Wi-Fi платы
+    publish_one_discovery("rssi",      "Wi-Fi: сигнал",      "dBm",   "signal_strength", "rssi");
+#else
     publish_one_discovery("rssi",      "BLE: сигнал прибора","dBm",   "signal_strength", "rssi");
+#endif
     ESP_LOGI(TAG, "конфигурации сущностей опубликованы (%s)", s_node);
 }
 

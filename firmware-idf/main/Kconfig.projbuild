@@ -4,6 +4,13 @@ menu "Radex MR107ion gateway"
     # (radex_link.c): прибор на USB -> USB, иначе BLE; Bluetooth выключается в настройках (NVS).
     # Прежний выбор транспорта при сборке (RADEX_TRANSPORT_*) убран.
 
+    config RADEX_VARIANT_USB
+        bool "USB-вариант без Bluetooth"
+        default n
+        help
+            Ставится из sdkconfig.defaults.usb вместе с -DRADEX_VARIANT=usb (build.sh).
+            BLE-модули, выбор прибора и переключатель Bluetooth в образ не входят.
+
     config RADEX_USB_POLL_PERIOD_S
         int "USB: период опроса текущих показаний (0x0BC2), с"
         range 10 3600

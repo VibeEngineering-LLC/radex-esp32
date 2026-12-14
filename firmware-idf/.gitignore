@@ -1,5 +1,7 @@
 # Сгенерировано idf.py — машинно-специфично, не публикуется.
 build/
+build-usb/
+build-ble/
 sdkconfig
 sdkconfig.old
 # Реальные WiFi-креды — см. main/secrets_local.h.example

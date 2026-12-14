@@ -82,6 +82,61 @@ t.push(['#293: 2 точки → "точки"', jSave.journalSaveButtonText(2) ==
 t.push(['#293: 5 точек → "точек"', jSave.journalSaveButtonText(5) === 'Сохранить 5 точек в историю']);
 t.push(['#293: 21 точка → "точку" (не "точек")', jSave.journalSaveButtonText(21) === 'Сохранить 21 точку в историю']);
 t.push(['#293: 11 точек → "точек" (искл. 11-14)', jSave.journalSaveButtonText(11) === 'Сохранить 11 точек в историю']);
+{
+  // Сценарий 1: сеанс прибора, активного замера нет
+  t.push(['сеанс прибора, нет активного замера', (() => {
+    const r = currentSessionFrom([{start: 1788000000, active: false}], now, 1789000000);
+    return r.from === 1789000000 && r.label === 'сеанс прибора';
+  })()]);
+
+  // Сценарий 2: сведений нет (devFrom = 0)
+  t.push(['сведений нет', (() => {
+    const r = currentSessionFrom([{start: 1788000000, active: false}], now, 0);
+    return r.from === 0 && r.label === 'вся история платы';
+  })()]);
+
+  // Сценарий 3: сброс на приборе — devFrom стал новее
+  t.push(['сброс на приборе', (() => {
+    const r = currentSessionFrom([{start: 1788000000, active: false}], now, 1789500000);
+    return r.from === 1789500000 && r.label === 'сеанс прибора';
+  })()]);
+
+  // Сценарий 4: замер не подменяет умолчание прибора
+  t.push(['замер не подменяет умолчание прибора', (() => {
+    const r = currentSessionFrom([{start: 1789590000, active: true}], now, 1789000000);
+    return r.from === 1789000000 && r.label === 'сеанс прибора';
+  })()]);
+  // Сценарий 4а: замер при отсутствии умолчания
+  t.push(['замер при отсутствии умолчания', (() => {
+    const r = currentSessionFrom([{start: 1789590000, active: true}], now, 0);
+    return r.from === 1789590000 && r.label === 'текущий замер';
+  })()]);
+  // Сценарий 5: devFrom в будущем (now + 3600) — невалидно
+  t.push(['devFrom в будущем', (() => {
+    const r = currentSessionFrom([{start: 1788000000, active: false}], now, now + 3600);
+    return r.from === 0 && r.label === 'вся история платы';
+  })()]);
+
+  // Сценарий 6: deviceSessionOf
+  const deviceSessionOf = fn('deviceSessionOf');
+  t.push(['deviceSessionOf source=device', deviceSessionOf({test: {source: 'device', dev_start: 1789000000}}) === 1789000000]);
+  t.push(['deviceSessionOf source=user', deviceSessionOf({test: {source: 'user', dev_start: 1789000000}}) === 0]);
+  t.push(['deviceSessionOf source=history', deviceSessionOf({test: {source: 'history', dev_start: 1789000000}}) === 0]);
+  t.push(['deviceSessionOf пустой объект', deviceSessionOf({}) === 0]);
+  t.push(['deviceSessionOf null', deviceSessionOf(null) === 0]);
+
+  // Сценарий 7: boardSeriesFrom
+  const bsSrc = src.match(/function boardSeriesFrom\([\s\S]*?\n}/)[0];
+  const bs = whole => new Function('multiWholeHistory', bsSrc + '; return boardSeriesFrom;')(whole);
+  const csSession = {from: 1789000000, label: 'сеанс прибора'};
+  t.push(['boardSeriesFrom сеанс, whole=false', bs(false)(csSession) === 1789000000]);
+  t.push(['boardSeriesFrom сеанс, whole=true', bs(true)(csSession) === 0]);
+  const csCurrent = {from: 1789590000, label: 'текущий замер'};
+  t.push(['boardSeriesFrom текущий, whole=true', bs(true)(csCurrent) === csCurrent.from]);
+
+  // Сценарий 8: в HTML есть кнопка data-span="session"
+  t.push(['кнопка data-span="session"', src.includes('data-span="session"')]);
+}
 for (const [name, ok] of t) { if (!ok) fail++; console.log(`${ok ? 'GREEN' : 'RED  '} ${name}`); }
 console.log(`итого (js): красных ${fail} из ${cases.length + 1 + t.length}`);
 process.exit(fail);

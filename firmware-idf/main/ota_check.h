@@ -10,7 +10,7 @@
 
 #define OTA_HDR_MIN 112   // байт: заголовок образа (24) + заголовок сегмента (8) + описание приложения до project_name включительно
 
-enum { OTA_IMG_OK = 0, OTA_IMG_SHORT = 1, OTA_IMG_MAGIC = 2, OTA_IMG_CHIP = 3, OTA_IMG_DESC = 4, OTA_IMG_PROJECT = 5 };
+enum { OTA_IMG_OK = 0, OTA_IMG_SHORT = 1, OTA_IMG_MAGIC = 2, OTA_IMG_CHIP = 3, OTA_IMG_DESC = 4, OTA_IMG_PROJECT = 5, OTA_IMG_VARIANT = 6 };
 
 // тип тела. Образ принимается только с «Content-Type: application/octet-stream» (регистр не важен, после типа
 // допустимы пробел и параметры через «;»). Страница платы и curl из документации этот заголовок ставят. Чужая веб-страница
@@ -113,15 +113,75 @@ static inline int ota_image_check(const uint8_t *b, size_t n, uint16_t chip_id, 
     return OTA_IMG_OK;
 }
 
-static inline const char *ota_image_err(int rc)
+#include <stdio.h>
+
+/*
+ * Проект у обоих вариантов один (radex-gw-idf): v1.14.3–v1.14.5 принимают по Wi-Fi только его.
+ * Вариант задан меткой сразу после esp_app_desc_t (.rodata_custom_desc), смещение в файле — 288.
+ * Образ без метки — выпуски до v1.14.6, все универсальные ("ble").
+ */
+
+#define OTA_PROJECT     "radex-gw-idf"
+#define OTA_VAR_OFF     288
+#define OTA_VAR_END     (OTA_VAR_OFF + 16)
+#define OTA_VAR_MAGIC   0x31565852u
+
+typedef struct { uint32_t magic; char variant[12]; } ota_variant_desc_t;
+
+extern const ota_variant_desc_t radex_variant_desc;
+
+/* Базовое имя файла .bin для варианта */
+static inline const char *ota_variant_base(const char *variant)
 {
+    return strcmp(variant, "usb") == 0 ? "radex-gw-idf-usb" : "radex-gw-idf";
+}
+
+/* Читаем вариант из образа; b должна быть не короче OTA_VAR_END байт */
+static inline const char *ota_image_variant(const uint8_t *b)
+{
+    uint32_t m = (uint32_t)b[OTA_VAR_OFF]
+               | ((uint32_t)b[OTA_VAR_OFF + 1] << 8)
+               | ((uint32_t)b[OTA_VAR_OFF + 2] << 16)
+               | ((uint32_t)b[OTA_VAR_OFF + 3] << 24);
+    if (m != OTA_VAR_MAGIC)
+        return "ble";
+    const char *v = (const char *)b + OTA_VAR_OFF + 4;
+    if (strncmp(v, "usb", 12) == 0) return "usb";
+    if (strncmp(v, "ble", 12) == 0) return "ble";
+    return NULL;
+}
+
+/* Полная проверка с учётом варианта; want — NULL/"" если переход не подтверждён */
+static inline int ota_image_check_variant(const uint8_t *b, size_t n,
+                                          uint16_t chip_id,
+                                          const char *own, const char *want,
+                                          bool usb_link)
+{
+    int rc = ota_image_check(b, n, chip_id, OTA_PROJECT);
+    if (rc != OTA_IMG_OK) return rc;
+    if (n < OTA_VAR_END) return OTA_IMG_SHORT;
+    const char *in = ota_image_variant(b);
+    if (in == NULL) return OTA_IMG_VARIANT;
+    if (strcmp(in, own) == 0) return OTA_IMG_OK;
+    if (want == NULL || want[0] == '\0' || strcmp(want, in) != 0)
+        return OTA_IMG_VARIANT;
+    if (strcmp(in, "usb") == 0 && !usb_link) return OTA_IMG_VARIANT;
+    return OTA_IMG_OK;
+}
+
+/* Человекочитаемое сообщение об ошибке */
+static inline const char *ota_image_err(int rc, const char *own)
+{
+    static char buf[320];
+    const char *file = ota_variant_base(own);
     switch (rc) {
-        case OTA_IMG_OK:      return "ok";
-        case OTA_IMG_SHORT:   return "образ короче заголовка";
-        case OTA_IMG_MAGIC:   return "не образ ESP: в начале нет 0xE9";
-        case OTA_IMG_CHIP:    return "образ собран для другого чипа";
-        case OTA_IMG_DESC:    return "не образ приложения: factory.bin и загрузчик не принимаются, нужен radex-gw-idf.bin";
-        case OTA_IMG_PROJECT: return "образ другого проекта, нужен radex-gw-idf.bin";
-        default:              return "неизвестная ошибка образа";
+    case OTA_IMG_OK:      return "ok";
+    case OTA_IMG_SHORT:   return "образ короче заголовка";
+    case OTA_IMG_MAGIC:   return "не образ ESP: в начале нет 0xE9";
+    case OTA_IMG_CHIP:    return "образ собран для другого чипа";
+    case OTA_IMG_DESC:    snprintf(buf, sizeof buf, "не образ приложения: factory.bin и загрузчик не принимаются, нужен %s.bin", file); return buf;
+    case OTA_IMG_PROJECT: snprintf(buf, sizeof buf, "образ другого проекта, нужен %s.bin", file); return buf;
+    case OTA_IMG_VARIANT: snprintf(buf, sizeof buf, "другой вариант прошивки, нужен %s.bin (на USB — только при приборе на USB)", file); return buf;
+    default:              return "неизвестная ошибка образа";
     }
 }

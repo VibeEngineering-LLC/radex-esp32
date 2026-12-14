@@ -211,6 +211,9 @@ uint32_t radon_stats_generation(void)
 const char *radon_stats_file(void)
 { return F_PATH; }
 
+FILE *radon_stats_hist_fopen(const char *path)   /* Э2.6: BLE-ветка — обычный fopen (перехватывается --wrap=fopen) */
+{ return fopen(path ? path : F_PATH, "r"); }
+
 const char *radon_stats_csv_header(void)
 { return "time,radon,radon_avg,temp,hum,n,dev_time,tsrc\n"; }
 

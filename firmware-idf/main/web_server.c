@@ -25,6 +25,8 @@
 #include <errno.h>
 #include "poll_cycle.h"
 #include "http_io_gate.h"/* полоса тяжёлых файловых запросов */
+#include "ota_github.h"
+#include "xlog.h"/* Э1: /api/journal.csv, поля /api/system */
 #include "ota_update.h"/* POST /api/ota */
 #include "hist_out.h"/* -opt1 (F2, F3): потоковая выдача истории */
 #include <nvs.h>
@@ -38,7 +40,17 @@
 #include <esp_heap_caps.h>
 #include "net_time.h"/* источник и состояние времени */
 #include <esp_wifi.h>
+#if CONFIG_BT_ENABLED
 #include <esp_bt.h>              // мощность передатчика BLE — спрашиваем у чипа
+#endif
+// поля варианта в /api/system: у USB-варианта bt_enabled нет
+#if CONFIG_RADEX_VARIANT_USB
+#define SYS_VARIANT_FMT "\"variant\":\"usb\","
+#define SYS_VARIANT_ARG
+#else
+#define SYS_VARIANT_FMT "\"bt_enabled\":%s,\"variant\":\"universal\","
+#define SYS_VARIANT_ARG radex_link_bt_enabled() ? "true" : "false",
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -648,6 +660,9 @@ static esp_err_t handle_archive_get(httpd_req_t *req)
 
 static esp_err_t handle_archive_preview(httpd_req_t *req)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    return httpd_resp_send_404(req);   /* Э2.7: предпросмотр — только BLE */
+#endif
     return archive_reply_accepted(req, radex_archive_request(RADEX_ARCH_KIND_PREVIEW, 0));
 }
 
@@ -673,6 +688,9 @@ static esp_err_t handle_archive_start(httpd_req_t *req)
     if (kind == RADEX_ARCH_Q_BAD_MAX) return archive_start_bad(req, "{\"accepted\":false,\"reason\":\"bad max\"}");
     if (kind == RADEX_ARCH_Q_BAD_MODE) return archive_start_bad(req, "{\"accepted\":false,\"reason\":\"bad mode\"}");
     int rk = kind == RADEX_ARCH_Q_REPLACE_DRY ? RADEX_ARCH_KIND_REPLACE_DRY : (kind == RADEX_ARCH_Q_REPLACE ? RADEX_ARCH_KIND_REPLACE : RADEX_ARCH_KIND_LOAD);
+    #if CONFIG_RADEX_VARIANT_USB
+    if (rk != RADEX_ARCH_KIND_LOAD) return httpd_resp_send_404(req);   /* Э2.7: mode=replace — только BLE */
+#endif
     return archive_reply_accepted(req, radex_archive_request(rk, max));
 }
 
@@ -699,6 +717,11 @@ static esp_err_t handle_cycle(httpd_req_t *req) {
    dанных.
    Параметры raw и hour (сутки) — необязательные, умолчания 30 и 365. */
 static esp_err_t handle_compact(httpd_req_t *req) {
+    #if CONFIG_RADEX_VARIANT_USB
+    httpd_resp_set_status(req, "410 Gone");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":false,\"reason\":\"not needed: history is the journal\"}");   /* Э2.7 */
+#endif
     if (web_ota_refuse(req, "уплотнение")) return ESP_OK;   /* (3.4) */
     uint32_t raw = 30, hour = 365;
     char query[96], val[16];
@@ -987,7 +1010,7 @@ static int ws_send_chunk(void *ctx, const char *b, size_t n)
 
 static esp_err_t handle_export_body(httpd_req_t *req, uint32_t gen0) {
     const char *fname = radon_stats_file();
-    FILE *f = fopen(fname, "r");
+    FILE *f = radon_stats_hist_fopen(fname);
     if (!f) {
         if (errno == ENOENT && radon_stats_mount_error() == 0) {   /* 404 — только при подтверждённом отсутствии файла */
             httpd_resp_send_404(req);
@@ -1172,7 +1195,7 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     }
     
     // Открываем файл
-    FILE *f = fopen(radon_stats_file(), "r");
+    FILE *f = radon_stats_hist_fopen(radon_stats_file());
     if (!f && (errno != ENOENT || radon_stats_mount_error() != 0)) {   /* отказ открытия — не «пусто» */
         httpd_resp_set_type(req, "application/json");
         httpd_resp_set_status(req, "503 Service Unavailable");
@@ -1200,7 +1223,7 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
         return httpd_resp_send(req, empty_resp, strlen(empty_resp));
     }
     int step = hist_range_step(rows, max);   // шаг прореживания — по СТРОКАМ
-    f = fopen(radon_stats_file(), "r");
+    f = radon_stats_hist_fopen(radon_stats_file());
     if (!f && (errno != ENOENT || radon_stats_mount_error() != 0)) {   /* отказ открытия — не «пусто» */
         httpd_resp_set_type(req, "application/json");
         httpd_resp_set_status(req, "503 Service Unavailable");
@@ -1290,7 +1313,7 @@ static esp_err_t handle_tests_points_body(httpd_req_t *req)
 
     char tf[48];
     radon_stats_test_file((time_t)start, tf, sizeof(tf));
-    FILE *chk = tf[0] ? fopen(tf, "r") : NULL;
+    FILE *chk = tf[0] ? radon_stats_hist_fopen(tf) : NULL;
     if (!chk) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "замер не найден");
     fclose(chk);
     /* 32 КБ хватало на замеры в несколько десятков точек,
@@ -1495,19 +1518,26 @@ static esp_err_t handle_system(httpd_req_t *req)
     int wifi_dbm = wifi_q / 4;
     // Шкала уровней BLE НЕ линейна на верхнем конце: до P18 шаг 3 дБ, а последняя ступень — P20, не P21. Пересчёт
     // формулой (lvl-N0)*3 давал для неё 21 dBm вместо 20. Поэтому таблица.
+    #if CONFIG_BT_ENABLED
     static const int8_t BLE_DBM[] = {
         -24, -21, -18, -15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15, 18, 20
     };
+#endif
     /* стек BLE может быть не поднят (прибор на USB с самого старта или Bluetooth
        выключен) — тогда у контроллера мощность не спрашиваем; поле остаётся, значение 0. */
     int ble_dbm = 0;
+#if CONFIG_BT_ENABLED
     if (radex_link_ble_stack_up()) {
         esp_power_level_t lvl = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_DEFAULT);
         ble_dbm = ((int)lvl >= 0 && (int)lvl < (int)(sizeof(BLE_DBM)/sizeof(BLE_DBM[0])))
                   ? BLE_DBM[(int)lvl] : 0;
     }
-
-    char buf[736];   /* +ota_enabled; +bt_enabled, +int_free/int_min/int_largest/dma_free */
+#endif
+    #if CONFIG_RADEX_VARIANT_USB
+    char buf[1280];   /* Э2.11: +xlog_fmt, xl_rst, xh_*, sync_* (~200 Б) поверх полей ниже */
+#else
+    char buf[1024];   /* +ota_enabled; +bt_enabled, +int_free/int_min/int_largest/dma_free; Э1: +xlog_* (~260 Б) */
+#endif
     /* адрес прибора, к которому привязана плата. MAC в эфире может
        принадлежать чужому Radex, и раньше по Web UI это было никак не видно. */
     char dev_mac[18] = "";
@@ -1537,7 +1567,7 @@ static esp_err_t handle_system(httpd_req_t *req)
            потеряно. Молча такое не должно происходить — потому и в /api/system. */
         "\"wifi_tx_dbm\":%d,\"ble_tx_dbm\":%d,"
         "\"io_rejects\":%u,\"lock_timeouts\":%u,\"dev_mac\":\"%s\",\"sta_mac\":\"%s\","
-        "\"bt_enabled\":%s,\"ota_enabled\":%s}",   /* «Bluetooth» (POST /api/bt); rc7: OTA в образе */
+        SYS_VARIANT_FMT "\"ota_enabled\":%s}",
         app ? app->version : "?",
         (long long)(esp_timer_get_time() / 1000000),
         (unsigned)esp_get_free_heap_size(),
@@ -1554,8 +1584,24 @@ static esp_err_t handle_system(httpd_req_t *req)
         wifi_dbm, ble_dbm,
         (unsigned)http_io_gate_reject_count(),
         (unsigned)radon_stats_lock_timeouts(),
-        dev_mac, sta_mac, radex_link_bt_enabled() ? "true" : "false", ota_enabled() ? "true" : "false");
+        dev_mac, sta_mac, SYS_VARIANT_ARG ota_enabled() ? "true" : "false");
     if (n < 0 || n >= (int)sizeof(buf)) return httpd_resp_send_500(req);
+    /* Э1: поля журнала radexlog — вместо закрывающей скобки */
+    buf[n - 1] = ',';
+    int x = xlog_stats_json(buf + n, sizeof(buf) - (size_t)n);
+    if (x < 0 || n + x + 1 >= (int)sizeof(buf)) return httpd_resp_send_500(req);
+    n += x;
+#if CONFIG_RADEX_VARIANT_USB
+    buf[n++] = ',';
+    x = xlog_usb_json(buf + n, sizeof(buf) - (size_t)n);   /* Э2.11 */
+    if (x < 0 || n + x + 2 >= (int)sizeof(buf)) return httpd_resp_send_500(req);
+    n += x;
+    buf[n++] = ',';
+    x = radex_sync_json(buf + n, sizeof(buf) - (size_t)n);
+    if (x < 0 || n + x + 1 >= (int)sizeof(buf)) return httpd_resp_send_500(req);
+    n += x;
+#endif
+    buf[n++] = '}';
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
 }
@@ -1569,7 +1615,7 @@ static esp_err_t handle_health(httpd_req_t *req)
 }
 
 
-// ── Выбор прибора ─────────────────────────────────────────────────────────
+#if !CONFIG_RADEX_VARIANT_USB   // выбор прибора и Bluetooth — только универсальный вариант
 static esp_err_t handle_scan(httpd_req_t *req)
 {
     char buf[768];
@@ -1579,8 +1625,9 @@ static esp_err_t handle_scan(httpd_req_t *req)
     return httpd_resp_send(req, buf, n);
 }
 
+#endif
 static void restart_cb(void *arg) { esp_restart(); }
-
+#if !CONFIG_RADEX_VARIANT_USB
 // POST /api/target, тело: AA:BB:CC:DD:EE:FF
 // Перезагрузка отложена: сначала отдаём ответ, иначе браузер получит обрыв
 // соединения вместо подтверждения и не поймёт, применилось ли.
@@ -1639,6 +1686,7 @@ static esp_err_t handle_target(httpd_req_t *req)
 }
 
 
+#endif
 // ── Home Assistant (MQTT) ────────────────────────────────────────────────
 static esp_err_t handle_ha_get(httpd_req_t *req)
 {
@@ -1678,10 +1726,12 @@ static const httpd_uri_t s_uris[] = {
     { .uri = "/",              .method = HTTP_GET, .handler = handle_root   },
     { .uri = "/api/data",      .method = HTTP_GET, .handler = handle_data   },
     { .uri = "/api/system",    .method = HTTP_GET, .handler = handle_system },
+    #if !CONFIG_RADEX_VARIANT_USB
     { .uri = "/api/scan",      .method = HTTP_GET,  .handler = handle_scan   },
     { .uri = "/api/target",    .method = HTTP_POST, .handler = handle_target },
     { .uri = "/api/target/clear", .method = HTTP_POST, .handler = handle_target_clear },
     { .uri = "/api/bt",        .method = HTTP_POST, .handler = handle_bt_set },   /* */
+#endif
     { .uri = "/api/ha",        .method = HTTP_GET,  .handler = handle_ha_get },
     { .uri = "/api/ha",        .method = HTTP_POST, .handler = handle_ha_set },
     { .uri = "/api/history",   .method = HTTP_GET,  .handler = handle_history },
@@ -1714,13 +1764,19 @@ static const httpd_uri_t s_uris[] = {
     { .uri = "/api/archive/cancel",  .method = HTTP_POST, .handler = handle_archive_cancel },
     { .uri = "/api/compact", .method = HTTP_POST, .handler = handle_compact },
     { .uri = "/api/reboot",  .method = HTTP_POST, .handler = handle_reboot },   /* */
-    { .uri = "/api/ota",     .method = HTTP_POST, .handler = ota_http_handler },   /* прошивка по сети */
+    { .uri = "/api/ota",     .method = HTTP_POST, .handler = ota_http_locked },   /* прошивка по сети */
+    { .uri = "/api/ota/github",         .method = HTTP_GET,  .handler = ota_gh_http_get },
+    { .uri = "/api/ota/github/check",   .method = HTTP_POST, .handler = ota_gh_http_check },
+    { .uri = "/api/ota/github/install", .method = HTTP_POST, .handler = ota_gh_http_install },
     { .uri = "/api/tests",  .method = HTTP_GET, .handler = handle_tests_list },
     { .uri = "/api/tests/points", .method = HTTP_GET, .handler = handle_tests_points },
     { .uri = "/api/tests/label", .method = HTTP_POST, .handler = handle_test_label },   /* */
     { .uri = "/api/tests/save",  .method = HTTP_POST, .handler = handle_test_save },   /* */
     { .uri = "/api/tests/delete", .method = HTTP_POST, .handler = handle_test_delete },   /* */
     { .uri = "/healthcheck",   .method = HTTP_GET,  .handler = handle_health },
+    { .uri = "/api/journal.csv",    .method = HTTP_GET,  .handler = xlog_http_csv },      /* Э1: журнал radexlog */
+    { .uri = "/api/journal/raw",    .method = HTTP_GET,  .handler = xlog_http_raw },      /* Э1: только foreign */
+    { .uri = "/api/journal/format", .method = HTTP_POST, .handler = xlog_http_format },   /* Э1: только foreign */
 };
 #define URI_COUNT (sizeof(s_uris) / sizeof(s_uris[0]))
 

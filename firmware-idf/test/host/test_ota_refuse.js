@@ -280,8 +280,8 @@ async function main() {
   check('OTA: разметка — полоса с role=progressbar и aria-valuemin/max/now, текст состояния в role=status aria-live=polite',
     /<progress id="ota-progress"[^>]*role="progressbar"[^>]*aria-valuemin="0"[^>]*aria-valuemax="100"[^>]*aria-valuenow="0"/.test(src)
     && /id="ota-status" role="status" aria-live="polite"/.test(src));
-  check('OTA: подсказка у кнопки — нужен radex-gw-idf.bin (не firmware.factory.bin), плата сама не скачивает',
-    /radex-gw-idf\.bin/.test(hint) && /не <code>firmware\.factory\.bin<\/code>/.test(hint) && /Плата сама ничего не скачивает/.test(hint));
+  check('OTA: подсказка у кнопки — нужен radex-gw-idf.bin (не firmware.factory.bin), отмечена ручная загрузка',
+    /radex-gw-idf\.bin/.test(hint) && /не <code>firmware\.factory\.bin<\/code>/.test(hint) && /Ручная загрузка/.test(hint));
   check('OTA: ссылка «Скачать прошивку (radex-gw-idf.bin) с GitHub» — на релизы radex-esp32, target=_blank, rel=noopener noreferrer',
     link.includes('href="https://github.com/VibeEngineering-LLC/radex-esp32/releases"') && link.includes('target="_blank"') && link.includes('rel="noopener noreferrer"')
     && /Скачать прошивку \(radex-gw-idf\.bin\) с GitHub<\/a>/.test(hint));

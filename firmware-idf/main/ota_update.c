@@ -9,6 +9,7 @@
 #include "ota_update.h"
 #include "ota_check.h"
 #include "net_config.h"
+#include "radex_link.h"
 #include <stdio.h>
 #include <string.h>
 #include <esp_log.h>
@@ -25,6 +26,16 @@
 #error "OTA требует отката: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y (sdkconfig.defaults). Старый sdkconfig держит явное «is not set»: включите в idf.py menuconfig (Bootloader config -> Application Rollback -> Enable app rollback support) или пересоздайте sdkconfig"
 #endif
 
+// Метка варианта в образе; читается принимающей прошивкой по смещению OTA_VAR_OFF.
+// Ссылка из CMakeLists (-u) не даёт линковщику выбросить секцию.
+const __attribute__((section(".rodata_custom_desc"), used)) ota_variant_desc_t radex_variant_desc = {
+    OTA_VAR_MAGIC,
+#if CONFIG_RADEX_VARIANT_USB
+    "usb"
+#else
+    "ble"
+#endif
+};
 static const char *TAG = "ota";
 
 #define OTA_BUF 4096
@@ -80,6 +91,24 @@ static int ota_ct_get(void *ctx, char *buf, size_t n)
     return httpd_req_get_hdr_value_str((httpd_req_t *)ctx, "Content-Type", buf, n) == ESP_OK ? 0 : 1;
 }
 
+/* Один писатель OTA-раздела: ручная загрузка (поток httpd) и обновление с GitHub (ota_github.c, своя задача). */
+static bool s_busy;
+
+bool ota_try_claim(void) { return !__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL); }
+void ota_release(void) { __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); }
+int  ota_gate_now(void) { return ota_gate(s_ota_done, s_pending, ota_sta_ok()); }
+void ota_mark_done(void) { s_ota_done = true; }
+
+/* POST /api/ota под замком; этот обработчик и регистрируется в веб-сервере. */
+esp_err_t ota_http_locked(httpd_req_t *req)
+{
+    if (!ota_try_claim())
+        return ota_reject(req, "409 Conflict", "идёт обновление с GitHub — дождитесь его окончания");
+    esp_err_t e = ota_http_handler(req);
+    ota_release();
+    return e;
+}
+
 esp_err_t ota_http_handler(httpd_req_t *req)
 {
     if (!ota_req_type_ok(ota_ct_get, req)) {
@@ -106,10 +135,13 @@ esp_err_t ota_http_handler(httpd_req_t *req)
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (!part) return ota_reject(req, "500 Internal Server Error", "нет свободного OTA-раздела");
-    if (req->content_len < OTA_HDR_MIN || req->content_len > part->size) {
-        return ota_reject(req, "400 Bad Request", "размер тела вне допустимого: нужен radex-gw-idf.bin");
+    const char *own = radex_variant_desc.variant;
+    if (req->content_len < OTA_VAR_END || req->content_len > part->size) {
+        return ota_reject(req, "400 Bad Request", ota_image_err(OTA_IMG_PROJECT, own));
     }
-
+    // переход на другой вариант — только по ?crossgrade=; на USB-вариант — только при приборе на USB
+    char q[32] = "", xg[8] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) httpd_query_key_value(q, "crossgrade", xg, sizeof(xg));
     static uint8_t buf[OTA_BUF];   /* static: httpd однопоточный, на стеке 4 КБ не помещаются */
     esp_ota_handle_t h = 0;
     bool begun = false;
@@ -131,11 +163,12 @@ esp_err_t ota_http_handler(httpd_req_t *req)
         got += (size_t)r;
         fill += (size_t)r;
         if (!begun) {
-            if (fill < OTA_HDR_MIN) continue;
-            int rc = ota_image_check(buf, fill, (uint16_t)CONFIG_IDF_FIRMWARE_CHIP_ID, esp_app_get_description()->project_name);
+            if (fill < OTA_VAR_END) continue;
+            int rc = ota_image_check_variant(buf, fill, (uint16_t)CONFIG_IDF_FIRMWARE_CHIP_ID, own, xg,
+                                             radex_link_transport() == RADEX_TRANSPORT_USB);
             if (rc != OTA_IMG_OK) {
-                ESP_LOGW(TAG, "образ отклонён: %s", ota_image_err(rc));
-                return ota_reject(req, "400 Bad Request", ota_image_err(rc));
+                ESP_LOGW(TAG, "образ отклонён: %s", ota_image_err(rc, own));
+                return ota_reject(req, "400 Bad Request", ota_image_err(rc, own));
             }
             esp_err_t eb = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h);
             if (eb != ESP_OK) {

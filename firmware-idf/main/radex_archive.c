@@ -87,24 +87,62 @@ static void exp_advance(exp_t *e, const radex_arch_rec_t *r)
     }
 }
 
+/* сводка архива из заголовка */
 static int arch_info(const radex_arch_hdr_t *h, radex_arch_info_t *info)
 {
     memset(info, 0, sizeof(*info));
     uint32_t sum = 0;
-    for (uint8_t i = 0; i < h->n_sess; i++) sum += h->sess[i].count;
-    info->last_gidx = h->last_gidx;
+    for (uint8_t i = 0; i < h->n_sess; i++)
+        sum += h->sess[i].count;
+    info->last_gidx   = h->last_gidx;
     info->cur_session = h->cur_session;
-    info->n_sess = h->n_sess;
-    info->chain_ok = h->chain_ok;
-    info->total = (uint32_t)h->last_gidx + 1u;
-    info->newest_t = h->n_sess > 0 ? h->sess[0].end_s2000 : 0;
-    if (h->n_sess == 0) return RADEX_ARCH_ERR_HEADER;
-    if (h->chain_ok && sum == 0) return RADEX_ARCH_ERR_EMPTY;
-    if (h->chain_ok && sum != info->total) return RADEX_ARCH_ERR_HEADER;
-    if (!h->chain_ok && sum > info->total) return RADEX_ARCH_ERR_HEADER;
+    info->n_sess      = h->n_sess;
+    info->chain_ok    = h->chain_ok;
+    info->newest_t    = (h->n_sess > 0u) ? h->sess[0].end_s2000 : 0u;
+    uint32_t total = (uint32_t)h->last_gidx + 1u;
+    if (h->n_sess == 0u)
+        return RADEX_ARCH_ERR_HEADER;
+    if (h->chain_ok && sum == 0u)
+        return RADEX_ARCH_ERR_EMPTY;
+    if (h->chain_ok)
+        info->ring = radex_arch_sum_wrapped(sum, h->last_gidx);
+    else
+        info->ring = (h->last_gidx < RADEX_ARCH_RING && sum > total && sum >= RADEX_ARCH_RING);
+    if (!info->ring) {
+        if ((h->chain_ok && sum != total) || (!h->chain_ok && sum > total))
+            return RADEX_ARCH_ERR_HEADER;
+        info->total = total;
+    } else {
+        info->total = (sum < RADEX_ARCH_RING) ? sum : RADEX_ARCH_RING;
+    }
     return RADEX_ARCH_OK;
 }
 
+/* записью затёрла старейшую, а читается уже новее заголовка */
+static bool exp_wrapped(const radex_arch_hdr_t *h, const radex_arch_info_t *info,
+                        const radex_arch_rec_t *r, uint32_t newest_t)
+{
+    return info->ring
+        && info->want == info->total
+        && info->read + 22u >= info->want
+        && r->raw0 == h->cur_session
+        && r->idx > h->sess[0].count
+        && r->time_s2000 > newest_t;
+}
+
+/* число ведущих строк, подлежащих отсечке при перезаписи кольца */
+uint32_t radex_arch_ring_trim(const radon_arch_row_t *rows, uint32_t nn, int lag_s)
+{
+    if (nn == 0u || lag_s <= 0)
+        return 0u;
+    int64_t bound = rows[0].ts + (int64_t)lag_s;
+    uint32_t n = 0u;
+    while (n < nn && rows[n].ts < bound)
+        n++;
+    if (n >= nn)
+        n = nn - 1u;
+    return n;
+}
 static int arch_header(const radex_arch_io_t *io, void *ctx, radex_arch_hdr_t *h, radex_arch_info_t *info)
 {
     memset(info, 0, sizeof(*info));
@@ -159,7 +197,11 @@ int radex_arch_read_body(const radex_arch_io_t *io, void *ctx, const radex_arch_
         }
         first = false;
         for (int i = 0; i < k && info->read < want; i++) {
-            if (!exp_match(&e, &recs[i])) return RADEX_ARCH_ERR_SEQ;
+            if (!exp_match(&e, &recs[i])) {
+                // прибор дописал запись и затёр самую старую — конец архива, прочитанное годно
+                if (exp_wrapped(hdr, info, &recs[i], info->newest_t)) return RADEX_ARCH_OK;
+                return RADEX_ARCH_ERR_SEQ;
+            }
             radex_arch_pt_t *p = &dst[info->read++];
             p->t = recs[i].time_s2000;
             p->oa = recs[i].oa;
@@ -167,6 +209,9 @@ int radex_arch_read_body(const radex_arch_io_t *io, void *ctx, const radex_arch_
             p->t10 = (int16_t)(recs[i].t_x10 & 0xFFFFu);
             p->rh = recs[i].rh;
             p->skip = 0;
+            p->idx = recs[i].idx;
+            p->sess = (uint8_t)(recs[i].raw0 & 0xFFu);
+            p->dflags = recs[i].flags;
             exp_advance(&e, &recs[i]);
         }
         if (io->progress) io->progress(ctx, info->read, want);

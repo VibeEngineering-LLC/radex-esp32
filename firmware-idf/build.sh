@@ -19,25 +19,30 @@ if [ -f web/build_page.py ]; then
   (cd web && python3 build_page.py) >> "$LOG" 2>&1 || { echo "BUILD_FAILED: не собралась страница"; tail -5 "$LOG"; exit 1; }
 fi
 # Целевой чип: переменная окружения RADEX_TARGET (esp32s3 | esp32c3), дефолт esp32s3.
-# Смена цели требует удалить sdkconfig — он привязан к чипу (см. sdkconfig.s3.bak).
+# Смена цели требует удалить build-<вариант>/sdkconfig — он привязан к чипу.
 TARGET="${RADEX_TARGET:-esp32s3}"
-if [ ! -f sdkconfig ]; then idf.py set-target "$TARGET" >> "$LOG" 2>&1; fi
+# Вариант: usb (основной, без Bluetooth) | ble (универсальный). У каждого свой каталог и свой sdkconfig.
+VARIANT="${RADEX_VARIANT:-usb}"
+B="build-$VARIANT"
 # Локальный режим: по умолчанию ВЫКЛЮЧЕН, то есть сетевые данные
 # в образ не попадают. Значение передаётся в CMake ЯВНО при каждой сборке —
 # ноль тоже: иначе единица осталась бы в кэше CMakeCache.txt и следующая
 # «обычная» сборка молча собралась бы с кредами.
 LOCAL_WIFI="${RADEX_GW_LOCAL_WIFI:-0}"
-rm -f /project/build/LOCAL_BUILD_DO_NOT_PUBLISH
+rm -f "/project/$B/LOCAL_BUILD_DO_NOT_PUBLISH"
 if [ "$LOCAL_WIFI" != "0" ]; then
   echo "ВНИМАНИЕ: локальная сборка с сетевыми данными — ПУБЛИКАЦИИ НЕ ПОДЛЕЖИТ"
 fi
-if idf.py -DRADEX_GW_LOCAL_WIFI="$LOCAL_WIFI" build >> "$LOG" 2>&1; then
+if idf.py -B "$B" -DSDKCONFIG="$B/sdkconfig" -DIDF_TARGET="$TARGET" -DRADEX_VARIANT="$VARIANT" \
+     -DRADEX_GW_LOCAL_WIFI="$LOCAL_WIFI" build >> "$LOG" 2>&1; then
   if [ "$LOCAL_WIFI" != "0" ]; then
     echo "локальная сборка: в образе реальная сеть, публиковать нельзя" \
-      > /project/build/LOCAL_BUILD_DO_NOT_PUBLISH
+      > "/project/$B/LOCAL_BUILD_DO_NOT_PUBLISH"
   fi
-  echo "BUILD_OK"
-  grep -E "Project build complete|Successfully created|radex-idf.bin binary size" "$LOG" | tail -3
+  # имя файла USB в релизе своё; внутри образа проект тот же (radex-gw-idf)
+  if [ "$VARIANT" = usb ]; then cp "$B/radex-gw-idf.bin" "$B/radex-gw-idf-usb.bin"; fi
+  echo "BUILD_OK ($VARIANT)"
+  grep -E "Project build complete|Successfully created|binary size" "$LOG" | tail -3
   exit 0
 fi
 echo "BUILD_FAILED"

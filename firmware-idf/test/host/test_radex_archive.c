@@ -230,7 +230,7 @@ int main(void)
 {
     PTS = malloc(RADEX_ARCH_MAX_RECORDS * sizeof(radex_arch_pt_t));
     if (!PTS) { printf("FAIL: нет памяти\n"); return 1; }
-    CHECK(sizeof(radex_arch_pt_t) == 16, "запись буфера — 16 байт (oa и avg раздельно)");
+    CHECK(sizeof(radex_arch_pt_t) == 20, "запись буфера — 20 байт (oa и avg раздельно; Э2: +idx, sess, dflags для ключа синхронизации)");
 
     // 1. Большие объёмы: год записей раз в 10 минут = 52 560
     static uint32_t c1[1] = { 52560 };
@@ -469,10 +469,10 @@ int main(void)
     // 7a. Температура и влажность вне допустимого — «нет данных» (NAN), как у живых точек
     {
         radon_arch_row_t r;
-        radex_arch_pt_t bad = { 1, 5.0f, 5.0f, 999, 150, 0 };   // 99,9 C, влажность 150 %
+        radex_arch_pt_t bad = { 1, 5.0f, 5.0f, 999, 150, 0, 0, 0, 0 };   // 99,9 C, влажность 150 %
         radex_arch_pt_to_row(&bad, 0, &r);
         CHECK(isnan(r.temp) && isnan(r.hum), "значения: температура вне -60..90 и влажность вне 0..100 — NAN («нет данных»)");
-        radex_arch_pt_t ok = { 1, 5.0f, 5.0f, 215, 55, 0 };
+        radex_arch_pt_t ok = { 1, 5.0f, 5.0f, 215, 55, 0, 0, 0, 0 };
         radex_arch_pt_to_row(&ok, 0, &r);
         CHECK(r.temp > 21.49f && r.temp < 21.51f && r.hum == 55.0f, "значения: допустимые температура 21,5 и влажность 55 сохраняются");
     }

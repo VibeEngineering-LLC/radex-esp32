@@ -31,7 +31,7 @@ Text: [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 
 ## ESP-IDF и компоненты в составе прошивок / ESP-IDF and bundled components
 
-FreeRTOS (MIT), lwIP (BSD-3-Clause), Mbed TLS (Apache-2.0), wpa_supplicant (BSD-3-Clause), библиотеки Wi-Fi, PHY и Bluetooth от Espressif (Apache-2.0), стек Bluetooth Bluedroid или NimBLE (Apache-2.0), библиотека языка C из тулчейна (лицензии типа BSD) и другие.
+FreeRTOS (MIT), lwIP (BSD-3-Clause), Mbed TLS (Apache-2.0), wpa_supplicant (BSD-3-Clause), библиотеки Wi-Fi, PHY и Bluetooth от Espressif (Apache-2.0), стек Bluetooth Bluedroid или NimBLE (Apache-2.0; в USB-версии ESP-IDF его нет), библиотека языка C из тулчейна (лицензии типа BSD) и другие.
 Тексты / texts: [`LICENSES/ESP-IDF-components.md`](LICENSES/ESP-IDF-components.md), [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 
 <a id="mit"></a>

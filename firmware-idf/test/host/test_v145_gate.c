@@ -133,7 +133,7 @@ int main(void)
           "очередь записи: в конце обслуживания точки не списываются");
 
     /* 13. Версия */
-    CHECK(strncmp(vt, "v1.14.5", 7) == 0, "версия прошивки v1.14.5 (version.txt)");
+    CHECK(strncmp(vt, "v1.14.6", 7) == 0, "версия прошивки v1.14.6 (version.txt)");
 
     printf("test_v145_gate: %d fail(s)\n", fails);
     return fails;

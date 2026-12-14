@@ -1,15 +1,20 @@
 # REQUIRES намеренно не задаётся. Компонент main по умолчанию зависит от всех компонентов сборки; явный список обрезал
 # зависимости и ломал линковку Bluedroid — undefined reference to esp_ble_gattc_open.
-# Универсальная сборка: в образе оба канала связи с прибором. Внешние функции ble_radex.h / ble_radex_journal.h
-# реализует диспетчер radex_link.c; BLE- и USB-модули собираются с -include link_rename_*.h и получают внутренние
-# имена bleimpl_* / usbimpl_*.
+# Два варианта (build.sh, RADEX_VARIANT): ble — в образе оба канала связи с прибором, usb — только USB, без Bluetooth.
+# Внешние функции ble_radex.h / ble_radex_journal.h реализует radex_link.c; BLE- и USB-модули собираются
+# с -include link_rename_*.h и получают внутренние имена bleimpl_* / usbimpl_*.
 # Всё выше шва (веб, API, история, журнал) не меняется.
+set(ble_srcs)
+if(NOT CONFIG_RADEX_VARIANT_USB)   # Bluetooth: связь, журнал по BLE, смена прибора по MAC
+    set(ble_srcs "ble_radex.c" "ble_radex_journal.c" "target_label.c" "target_switch.c")
+else()                             # Э2: копия истории из журнала (PSRAM), замеры в NVS — только USB
+    set(ble_srcs "xh.c")
+endif()
 idf_component_register(
     SRCS
         "main.c"
         "radex_link.c"            # выбор канала (USB есть -> USB, иначе BLE)
-        "ble_radex.c"
-        "ble_radex_journal.c"
+        ${ble_srcs}
         "radex_usb.c"             # USB-host, прибор CDC-ACM ABBA:A204
         "radex_ekosf.c"           # кадр EKOSF + RPC, хост-тест test/host
         "radex_archive.c"         # v1.14.0: чтение архива потоком, дедуп, ёмкость — хост-тест test/host
@@ -21,6 +26,8 @@ idf_component_register(
         "ha_mqtt.c"
         "narodmon.c"
         "radon_stats.c"
+        "xlog_probe.c"            # Э0: диагностика области (из запуска убрана в Э1, функция оставлена)
+        "xlog.c"                  # Э1: журнал radexlog (логика — xlog_rec.h / xlog_ring.h, хост-тесты)
         "poll_cycle.c"
         "log_ring.c"
         "wifi_manager.c"
@@ -29,9 +36,8 @@ idf_component_register(
         "http_io_gate.c"
         "radex_journal_parse.c"   # чистый разбор, хост-тест test/host
         "radex_journal_track.c"   # привязка квитанций/notify к шагу, хост-тест
-        "target_label.c"          # имя замера и сравнение MAC, хост-тест
-        "target_switch.c"         # смена прибора с сохранением замера
         "label_utf8.c"            # имя замера с кириллицей, хост-тест
+        "ota_github.c"            # обновление с GitHub по кнопке (разбор — ota_gh.h, хост-тест)
         "ota_update.c"            # v1.14.2-rc2: прошивка по сети с паролем и откатом (логика — ota_check.h, хост-тест)
         # radon_test_guard.h — static inline, отдельного .c нет
     INCLUDE_DIRS "."
@@ -40,8 +46,18 @@ idf_component_register(
         "../web/setup.html"
 )
 
-set_source_files_properties("ble_radex.c" "ble_radex_journal.c" PROPERTIES
-    COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/link_rename_ble.h")
+if(NOT CONFIG_RADEX_VARIANT_USB)
+    set_source_files_properties("ble_radex.c" "ble_radex_journal.c" PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/link_rename_ble.h")
+endif()
+# метка варианта (проверка обновлений) обязана соответствовать составу образа; -u держит её в образе
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u radex_variant_desc")
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if((RADEX_VARIANT STREQUAL "usb" AND NOT CONFIG_RADEX_VARIANT_USB)
+            OR (NOT RADEX_VARIANT STREQUAL "usb" AND CONFIG_RADEX_VARIANT_USB))
+        message(FATAL_ERROR "RADEX_VARIANT=${RADEX_VARIANT} не совпадает с CONFIG_RADEX_VARIANT_USB (удалите sdkconfig каталога сборки)")
+    endif()
+endif()
 set_source_files_properties("radex_usb.c" PROPERTIES
     COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/link_rename_usb.h")
 

@@ -106,6 +106,7 @@ uint32_t radon_stats_lock_timeouts(void);   /* диагностика, в нор
    пересобрали, ответ доотдавать нельзя, его надо оборвать. Так у писателя нет ожидания вовсе, а склеенного из двух
    разных файлов ответа не возникает. */
 uint32_t radon_stats_generation(void);
+void radon_stats_bump_generation(void);   /* Э2: xh.c и xlog.c (USB) сообщают о смене копии истории */
 
 /**
  * Добавление нового измерения в историю.
@@ -160,6 +161,9 @@ int  radon_stats_json(char *buf, size_t len, float c_rl, float u_d, bool restric
  * Возвращает указатель на строку с путём к файлу.
  */
 const char *radon_stats_file(void);
+#include <stdio.h>
+/* Э2.6: открыть историю на чтение (path NULL — radon.csv). BLE — fopen; USB — поток копии журнала (xh_open). */
+FILE *radon_stats_hist_fopen(const char *path);
 /* канонический заголовок файла истории (экспорт подменяет им заголовок прежних версий). */
 const char *radon_stats_csv_header(void);
 
@@ -206,6 +210,9 @@ float radon_stats_last_radon(void);
 bool   radon_stats_start_test(void);   // отметить начало теста «сейчас» + создать файл замера
 bool   radon_stats_reset(void);        // удалить ФАЙЛ ЗАМЕРА и снять отметку (общую историю не трогает)
 time_t radon_stats_test_start(void);
+
+/* Начало текущего сеанса измерений прибора (эпоха платы, 0 — неизвестно); без явной отметки замера — начало окна оценки. */
+void   radon_stats_set_dev_session(int64_t start);
 
 /* ЭФФЕКТИВНОЕ начало замера. Явная отметка (кнопка «Новый замер»)
    имеет приоритет; без неё возвращает метку ПЕРВОЙ записи истории — замер идёт

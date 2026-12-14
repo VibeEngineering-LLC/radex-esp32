@@ -144,7 +144,7 @@ static void improv_task(void *arg)
                                 case CMD_GET_DEVICE_INFO: {
                                     const esp_app_desc_t *app_desc = esp_app_get_description();
                                     const char *strings[] = {
-                                        "radex-gw-idf",
+                                        app_desc->project_name,
                                         app_desc->version,
                                         "ESP32-S3",
                                         "Radex Gateway"

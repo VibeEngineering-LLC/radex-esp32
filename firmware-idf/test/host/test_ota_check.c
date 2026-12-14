@@ -42,7 +42,7 @@ static void t_image(void)
     CHECK(ota_image_check(APP, sizeof(APP), 9, "radex-gw") == OTA_IMG_PROJECT, "образ: другой проект — отказ");
     memcpy(b, APP, sizeof(b)); b[33] = 0x55;
     CHECK(ota_image_check(b, sizeof(b), 9, "radex-gw-idf") == OTA_IMG_DESC, "образ: испорчено описание приложения — отказ");
-    CHECK(strcmp(ota_image_err(OTA_IMG_DESC), "ok") != 0 && strcmp(ota_image_err(OTA_IMG_OK), "ok") == 0, "образ: текст ошибки");
+    CHECK(strcmp(ota_image_err(OTA_IMG_DESC, "radex-gw-idf"), "ok") != 0 && strcmp(ota_image_err(OTA_IMG_OK, "radex-gw-idf"), "ok") == 0, "образ: текст ошибки");
 }
 
 /* Решение до приёма тела; rc5: не клиент домашней сети — отказ сразу; R6: режим отказа */
@@ -123,6 +123,91 @@ static void t_req(void)
           "тип запроса: чужой тип и табуляция в начале значения — отказ");
 }
 
+static void mk(uint8_t *b, const char *variant)
+{
+    memset(b, 0, OTA_VAR_END);
+    memcpy(b, APP, 112);
+    if (variant != NULL) {
+        const uint8_t magic[4] = {'R', 'X', 'V', '1'};
+        memcpy(b + OTA_VAR_OFF, magic, 4);
+        memcpy(b + OTA_VAR_OFF + 4, variant, strlen(variant));
+    }
+}
+
+static void t_cross(void)
+{
+    uint8_t usb[OTA_VAR_END], ble[OTA_VAR_END], old[OTA_VAR_END], bad[OTA_VAR_END];
+    uint8_t proj[OTA_VAR_END];
+    const size_t N = sizeof usb;
+
+    mk(usb, "usb");
+    mk(ble, "ble");
+    mk(old, NULL);
+    mk(bad, "xyz");
+
+    CHECK(ota_image_check(usb, N, 9, "radex-gw-idf") == OTA_IMG_OK,
+          "вариант: USB-образ проходит проверку v1.14.5");
+
+    CHECK(strcmp(ota_image_variant(old), "ble") == 0,
+          "вариант: без метки — универсальный");
+
+    CHECK(strcmp(ota_image_variant(usb), "usb") == 0 &&
+          strcmp(ota_image_variant(ble), "ble") == 0,
+          "вариант: метка usb и ble читается");
+
+    CHECK(ota_image_variant(bad) == NULL &&
+          ota_image_check_variant(bad, N, 9, "ble", "xyz", true) == OTA_IMG_VARIANT,
+          "вариант: чужая метка — отказ");
+
+    CHECK(ota_image_check_variant(usb, N, 9, "ble", NULL, false) == OTA_IMG_VARIANT &&
+          ota_image_check_variant(usb, N, 9, "ble", "", false) == OTA_IMG_VARIANT,
+          "вариант: без подтверждения — отказ");
+
+    CHECK(ota_image_check_variant(usb, N, 9, "ble", "usb", false) == OTA_IMG_VARIANT,
+          "вариант: usb_link=false — отказ");
+
+    CHECK(ota_image_check_variant(usb, N, 9, "ble", "usb", true) == OTA_IMG_OK,
+          "вариант: переход на USB с подтверждением");
+
+    CHECK(ota_image_check_variant(old, N, 9, "usb", NULL, false) == OTA_IMG_VARIANT &&
+          ota_image_check_variant(old, N, 9, "usb", "ble", false) == OTA_IMG_OK,
+          "вариант: старый выпуск с USB — только с подтверждением");
+
+    CHECK(ota_image_check_variant(old, N, 9, "ble", NULL, false) == OTA_IMG_OK,
+          "вариант: универсальный на старый выпуск без подтверждения");
+
+    CHECK(ota_image_check_variant(usb, N, 9, "usb", NULL, false) == OTA_IMG_OK,
+          "вариант: свой образ без подтверждения");
+
+    CHECK(ota_image_check_variant(usb, N, 9, "ble", "ble", true) == OTA_IMG_VARIANT,
+          "вариант: чужое подтверждение — отказ");
+
+    CHECK(ota_image_check_variant(usb, N, 5, "ble", "usb", true) == OTA_IMG_CHIP,
+          "вариант: подтверждение не отменяет проверку чипа");
+
+    memcpy(proj, usb, N);
+    memset(proj + 80, 0, 32);
+    memcpy(proj + 80, "radex-gw-idf-usb", 17);
+    CHECK(ota_image_check_variant(proj, N, 9, "ble", "usb", true) == OTA_IMG_PROJECT,
+          "вариант: другое имя проекта — отказ");
+
+    CHECK(ota_image_check_variant(usb, 112, 9, "usb", NULL, false) == OTA_IMG_SHORT,
+          "вариант: образ короче метки — отказ");
+
+    CHECK(ota_image_check_variant(FACTORY, 112, 9, "usb", NULL, false) == OTA_IMG_DESC,
+          "вариант: factory.bin — отказ");
+
+    CHECK(strstr(ota_image_err(OTA_IMG_VARIANT, "usb"), "radex-gw-idf-usb.bin") != NULL &&
+          strstr(ota_image_err(OTA_IMG_VARIANT, "ble"), "radex-gw-idf.bin") != NULL,
+          "вариант: текст ошибки называет свой файл");
+
+    CHECK(strlen(ota_image_err(OTA_IMG_VARIANT, "usb")) < 160,
+          "вариант: текст отказа помещается в статус GitHub");
+
+    CHECK(strcmp(ota_variant_base("usb"), "radex-gw-idf-usb") == 0 &&
+          strcmp(ota_variant_base("ble"), "radex-gw-idf") == 0,
+          "вариант: имя файла по варианту");
+}
 int main(void)
 {
     t_ctype();
@@ -130,6 +215,7 @@ int main(void)
     t_image();
     t_gate();
     t_health();
+    t_cross();
     printf("test_ota_check: %d fail(s)\n", fails);
     return fails;
 }

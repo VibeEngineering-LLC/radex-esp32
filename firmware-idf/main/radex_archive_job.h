@@ -18,6 +18,7 @@ void radex_archive_cancel(void);
 void radex_archive_device_lost(void);           // из radex_usb.c при потере прибора: непринятый запрос снимается ("usb")
 bool radex_archive_busy(void);                  // запрос принят или задание идёт
 int  radex_archive_json(char *buf, size_t len); // состояние для GET /api/archive; длина или -1
+int  radex_sync_json(char *buf, size_t n);       // Э2.11, только USB: поля синхронизации для /api/system
 
 // Из главного цикла radex_usb_task: выполнить принятый запрос. true — задание выполнялось.
 bool radex_archive_run(void);

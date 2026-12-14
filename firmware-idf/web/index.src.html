@@ -500,11 +500,20 @@
 
     <!-- Системные -->
     <div id="system-content" class="tab-content" aria-hidden="true">
+      <div class="sys-layout">
+        <div class="sys-side" id="sys-side" role="navigation" aria-label="Разделы вкладки «Системные»">
+          <a href="#diag" class="sec-link on" data-sec="diag"><span>Диагностика</span><small>плата · прибор · счётчики</small></a>
+          <a href="#journal" class="sec-link" data-sec="journal"><span data-bt-title>Журнал прибора (BLE)</span><small>чтение · архив по USB</small></a>
+          <a href="#export" class="sec-link" data-sec="export"><span>Экспорт и лог</span><small>CSV · лог · перезагрузка</small></a>
+          <a href="#fw" class="sec-link" data-sec="fw"><span>Обновление прошивки</span><small>файл .bin по Wi-Fi</small></a>
+        </div>
+        <div class="sys-main">
+        <div class="sys-sec on" id="sys-sec-diag">
       <h2 class="section-title">Диагностика</h2>
       <div class="diag-grid">
       <!-- Плата автоматически обнаруживает прибор в эфире. Отображение MAC-адреса необходимо для идентификации конкретного
            устройства и отличия его от других приборов (например, Radex) в радиусе действия. -->
-      <div class="card">
+      <div class="card" data-bt>
         <div class="card-title">Прибор (MAC)</div>
         <div class="card-value" id="dev-mac" style="font-size:var(--fs-md)">—</div>
         <div class="sub" style="font-size:var(--fs-xs)">адрес прибора, с которого идут показания</div>
@@ -588,7 +597,9 @@
       <!-- Функционал импорта истории реализован на backend (GET /api/journal, POST /api/journal/refresh). Не путать с
            кнопкой импорта CSV-файла на вкладке «Графика» (btn-import-test). Чтение журнала через BLE относится к
            диагностике устройства, как и параметры MAC, цикла и счетчики связи. -->
-      <h2 class="section-title">Журнал прибора (BLE)</h2>
+        </div>
+        <div class="sys-sec" id="sys-sec-journal">
+      <h2 class="section-title" data-bt-title>Журнал прибора (BLE)</h2>
       <div class="card">
         <div class="form-group" style="margin-bottom:0">
           <button type="button" id="btn-journal-refresh">Прочитать журнал с прибора</button>
@@ -613,10 +624,13 @@
           <button type="button" id="btn-archive">Загрузить весь архив (USB)</button>
           <button type="button" id="btn-archive-replace" title="Явная операция: в границах архива заменить строки истории и файла замера записями архива">Заменить участок архивом…</button>
           <button type="button" id="btn-archive-cancel" hidden>Отмена</button>
+          <div class="sub" id="sync-note" hidden style="font-size:var(--fs-xs);margin-top:6px"></div>
           <div class="sub" id="archive-note" style="font-size:var(--fs-xs);margin-top:6px"></div>
         </div>
       </div>
 
+        </div>
+        <div class="sys-sec" id="sys-sec-export">
       <h2 class="section-title">Экспорт и лог</h2>
       <div class="card">
         <div class="form-group">
@@ -641,6 +655,22 @@
           <button type="button" id="reboot-btn" class="btn-danger">Перезагрузка</button>
         </div>
         <div class="sub" id="reboot-status" style="font-size:var(--fs-xs);margin-top:8px;display:none"></div>
+      </div>
+      <div class="log-container" id="log-container" style="display:none;"></div>
+        </div>
+        <div class="sys-sec" id="sys-sec-fw">
+      <h2 class="section-title">Обновление прошивки</h2>
+      <div class="card" id="gh-card">
+        <div class="sub" id="gh-versions">Установлена: — · на GitHub: ещё не проверяли</div>
+        <div class="btn-row" style="margin-top:8px">
+          <button type="button" id="gh-check-btn">Проверить сейчас</button>
+          <button type="button" id="gh-install-btn" class="btn-danger" disabled>Скачать и установить</button>
+        </div>
+        <progress id="gh-progress" max="100" value="0" aria-label="Загрузка прошивки с GitHub" style="width:100%;height:14px;margin-top:8px;accent-color:var(--ok)" hidden></progress>
+        <div class="sub" id="gh-status" role="status" aria-live="polite" style="font-size:var(--fs-xs);margin-top:8px"></div>
+        <div class="sub" style="font-size:var(--fs-xs);margin-top:8px">Плата сама проверяет релизы на GitHub раз в 6 часов. Устанавливает только по кнопке; файл сверяется по SHA256, неудачная прошивка откатывается.</div>
+      </div>
+      <div class="card">
         <!-- прошивка по сети без пароля (POST /api/ota). Файл — radex-gw-idf.bin из релиза (не factory.bin).
              Пароля нет, как и у остальных действий этой вкладки: прошить плату может любой в её сети. -->
         <div class="btn-row" style="margin-top:12px">
@@ -648,7 +678,7 @@
           <button type="button" id="ota-btn" class="btn-danger">Обновить прошивку по Wi-Fi</button>
         </div>
         <!-- Файл образа плата сама не скачивает: его берут на компьютере (ссылка ниже) и выбирают здесь. -->
-        <div class="sub" id="ota-hint" style="font-size:var(--fs-xs);margin-top:8px">Нужен файл <code>radex-gw-idf.bin</code> (не <code>firmware.factory.bin</code>). Плата сама ничего не скачивает: скачайте файл на компьютер и выберите его здесь. <a href="https://github.com/VibeEngineering-LLC/radex-esp32/releases" target="_blank" rel="noopener noreferrer">Скачать прошивку (radex-gw-idf.bin) с GitHub</a></div>
+        <div class="sub" id="ota-hint" style="font-size:var(--fs-xs);margin-top:8px">Нужен файл <code>radex-gw-idf.bin</code> (не <code>firmware.factory.bin</code>). Ручная загрузка: скачайте файл на компьютер и выберите его здесь. <a href="https://github.com/VibeEngineering-LLC/radex-esp32/releases" target="_blank" rel="noopener noreferrer">Скачать прошивку (radex-gw-idf.bin) с GitHub</a></div>
         <!-- Ход передачи образа: полоса и строка «NN % · X из Y МБ · V КБ/с · осталось ~N с»; показываются только во время прошивки. -->
         <div id="ota-progress-box" style="margin-top:8px;display:none">
           <progress id="ota-progress" max="100" value="0" role="progressbar" aria-label="Передача образа прошивки на плату" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:100%;height:14px;accent-color:var(--ok)"></progress>
@@ -656,7 +686,9 @@
         </div>
         <div class="sub" id="ota-status" role="status" aria-live="polite" style="font-size:var(--fs-xs);margin-top:8px;display:none"></div>
       </div>
-      <div class="log-container" id="log-container" style="display:none;"></div>
+        </div>
+        </div>
+      </div>
     </div>
 
 
@@ -683,6 +715,7 @@
           <button type="button" data-span="7776000">3 мес</button>
           <button type="button" data-span="15552000">6 мес</button>
           <button type="button" data-span="31536000">12 мес</button>
+          <button type="button" data-span="session" aria-pressed="false" hidden>Сеанс прибора</button>
           <button type="button" data-span="all" aria-pressed="true">Всё время</button>
         </div>
         <!-- Редкие действия (интервал общей истории, склейка рядов, сглаживание) свёрнуты: над графиком остаются две строки
@@ -781,7 +814,7 @@
       </div>
     </div>
     <!-- Сканер -->
-    <div id="scan-content" class="tab-content" aria-hidden="true">
+    <div id="scan-content" class="tab-content" aria-hidden="true" data-bt>
       <div class="scan-card">
         <h2>Выберите прибор</h2>
         <div class="scan-list" id="scan-list"></div>
@@ -815,6 +848,7 @@
       if (savedTab && ['data', 'settings', 'system'].includes(savedTab)) {
         currentTab = savedTab;
       }
+      if (sysIsSection(location.hash.slice(1))) { window.sysSec = location.hash.slice(1); currentTab = 'system'; }
       switchTab(currentTab);
 
       // Привязка событий вкладок
@@ -827,6 +861,8 @@
          Метод» и ссылки «Подробнее» зовут переход из inline-обработчиков — тем
          нужен глобальный символ. Экспортируем так же, как updateRadonGauge. */
       window.switchTab = switchTab;
+      sysInitSections();
+      ghInit();
 
       // Обновление данных каждые 30 секунд (opt-ui W3: запуск, возврат вкладки и bfcache — в startMainPolling)
       startMainPolling();
@@ -897,6 +933,190 @@
       });
     });
 
+    // Проверка: имя входит в список разделов «Системные»
+    function sysIsSection(name) {
+      return name === 'diag' || name === 'journal' || name === 'export' || name === 'fw';
+    }
+
+    // Синхронизация location.hash с активным разделом
+    function sysSyncHash() {
+      try {
+        var want = currentTab === 'system' ? '#' + (window.sysSec || 'diag') : '';
+        if (currentTab !== 'system' && !sysIsSection(location.hash.slice(1))) return;
+        if (location.hash !== want) {
+          window.history.replaceState(null, '', want || (location.pathname + location.search)); // `history` на странице — данные графиков
+        }
+      } catch (e) { /* replaceState может пасть в file:// */ }
+    }
+
+    // Переключение видимого раздела и подсветки ссылок
+    function sysShowSection(name) {
+      if (!sysIsSection(name)) name = 'diag';
+      window.sysSec = name;
+
+      // Разделы
+      var secs = document.querySelectorAll('.sys-sec');
+      for (var i = 0; i < secs.length; i++) {
+        secs[i].classList.toggle('on', secs[i].id === 'sys-sec-' + name);
+      }
+
+      // Ссылки
+      var links = document.querySelectorAll('#sys-side .sec-link[data-sec]');
+      var activeLink = null;
+      for (var j = 0; j < links.length; j++) {
+        var on = links[j].getAttribute('data-sec') === name;
+        links[j].classList.toggle('on', on);
+        if (on) activeLink = links[j];
+      }
+
+      // Центрирование в горизонтальной прокрутке
+      if (activeLink && activeLink.parentNode) {
+        var parent = activeLink.parentNode;
+        if (parent.scrollWidth > parent.clientWidth) {
+          parent.scrollLeft = activeLink.offsetLeft - (parent.clientWidth - activeLink.offsetWidth) / 2;
+        }
+      }
+
+      sysSyncHash();
+    }
+
+    // Инициализация: клики по ссылкам, hashchange, начальное состояние
+    function sysInitSections() {
+      var side = document.getElementById('sys-side');
+      if (!side) return;
+      var links = side.querySelectorAll('.sec-link[data-sec]');
+
+      for (var i = 0; i < links.length; i++) {
+        (function (link) {
+          link.addEventListener('click', function (e) {
+            e.preventDefault();
+            sysShowSection(link.getAttribute('data-sec'));
+          });
+        })(links[i]);
+      }
+
+      window.addEventListener('hashchange', function () {
+        var h = location.hash.slice(1);
+        if (!sysIsSection(h)) return;
+        window.sysSec = h;
+        if (currentTab !== 'system') switchTab('system');
+        sysShowSection(h);
+      });
+
+      // Начальное состояние
+      var h = location.hash.slice(1);
+      sysShowSection(sysIsSection(h) ? h : (window.sysSec || 'diag'));
+    }
+
+    function ghRender(s) {
+        var v = document.getElementById('gh-versions');
+        var st = document.getElementById('gh-status');
+        var prog = document.getElementById('gh-progress');
+        var checkBtn = document.getElementById('gh-check-btn');
+        var installBtn = document.getElementById('gh-install-btn');
+        if (!v || !st || !prog || !checkBtn || !installBtn) return;
+    
+        var ver = 'Установлена: ' + s.current;
+        if (s.latest) {
+            ver += ' · на GitHub: ' + s.latest;
+            if (s.checked_ago >= 0) {
+                ver += ' (проверено ' + Math.floor(s.checked_ago / 60) + ' мин назад)';
+            }
+        } else {
+            ver += ' · на GitHub: ещё не проверяли';
+        }
+        v.textContent = ver;
+    
+        if (s.state === 'downloading' && s.total > 0) {
+            var pct = Math.round(s.got / s.total * 100);
+            prog.value = pct;
+            prog.hidden = false;
+            st.textContent = 'загрузка ' + pct + ' % · ' + (s.got / 1048576).toFixed(1) + ' из ' + (s.total / 1048576).toFixed(1) + ' МБ';
+        } else {
+            prog.hidden = true;
+            if (s.state === 'checking') {
+                st.textContent = 'проверяю…';
+            } else if (s.state === 'rebooting') {
+                st.textContent = 'образ записан, плата перезагружается…';
+            } else if (s.state === 'error') {
+                st.textContent = 'ошибка: ' + s.error;
+            } else if (s.state === 'idle') {
+                if (s.newer) {
+                    st.textContent = 'есть новая версия ' + s.latest;
+                } else if (s.latest) {
+                    st.textContent = 'установлена последняя версия';
+                } else {
+                    st.textContent = '';
+                }
+            }
+        }
+    
+        checkBtn.disabled = (s.state === 'checking' || s.state === 'downloading' || s.state === 'rebooting');
+        installBtn.disabled = !(s.newer && (s.state === 'idle' || s.state === 'error'));
+    }
+    
+    function ghPoll() {
+        fetch('/api/ota/github')
+            .then(function (r) {
+                if (!r.ok) throw new Error('bad status');
+                return r.json();
+            })
+            .then(function (s) {
+                if (window.ghState && window.ghState.state === 'rebooting' && s.state !== 'rebooting') {
+                    location.reload();
+                    return;
+                }
+                window.ghState = s;
+                ghRender(s);
+            })
+            .catch(function () {
+                if (window.ghState && window.ghState.state === 'rebooting') return;
+                var st = document.getElementById('gh-status');
+                if (st) st.textContent = 'нет связи с платой';
+            });
+    }
+    
+    function ghPost(path) {
+        fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' } })
+            .then(function (r) { return r.json(); })
+            .then(function (res) {
+                if (!res.ok) {
+                    var st = document.getElementById('gh-status');
+                    if (st) st.textContent = 'ошибка: ' + res.error;
+                }
+                ghPoll();
+            })
+            .catch(function () {
+                ghPoll();
+            });
+    }
+    
+    function ghInit() {
+        if (!document.getElementById('gh-card')) return;
+    
+        document.getElementById('gh-check-btn').addEventListener('click', function () {
+            ghPost('/api/ota/github/check');
+        });
+    
+        document.getElementById('gh-install-btn').addEventListener('click', function () {
+            var latest = window.ghState ? window.ghState.latest : '';
+            if (confirm('Скачать ' + latest + ' с GitHub и прошить плату? Плата перезагрузится.')) {
+                ghPost('/api/ota/github/install');
+            }
+        });
+    
+        setInterval(function () {
+            var inFw = currentTab === 'system' && window.sysSec === 'fw';
+            var busy = window.ghState && (window.ghState.state === 'downloading' || window.ghState.state === 'rebooting');
+            if (inFw || busy) {
+                ghPoll();
+            }
+        }, 2000);
+    
+        if (currentTab === 'system' && window.sysSec === 'fw') {
+            ghPoll();
+        }
+    }
     function switchTab(tabName) {
       /* уход со «Графиков» в полноэкранном режиме оставлял бы
          фиксированный оверлей висеть поверх другой вкладки — закрыть ДО
@@ -934,6 +1154,7 @@
       if (tabName === 'data' && typeof drawChart === 'function') drawChart();
       /* частый опрос счётчиков — только пока «Диагностика» открыта. */
       if (tabName === 'system') diagStart(); else diagStop();
+      sysSyncHash();
     }
 
     /* пока открыта «Диагностика», счётчики читаются чаще общего
@@ -1077,7 +1298,9 @@
         const statsRaw   = await getJson('/api/stats');
         const haRes      = await getJson('/api/ha');
         const nmRes      = await getJson('/api/narodmon');
-        const scanRes    = await getJson('/api/scan');
+        /* вариант сборки: у USB-варианта Bluetooth нет — разделы скрыты, /api/scan не запрашивается */
+        if (systemRes && systemRes.variant) step('вариант', () => { window.__variant = systemRes.variant; applyVariant(window.__variant, document); });
+        const scanRes    = window.__variant === 'usb' ? null : await getJson('/api/scan');
         /* Во время обслуживания раздела плата отвечает сразу {"maintenance":true,"hist_write":{...}} — без чисел
            статистики; прежние числа остаются на экране до следующего полного ответа. */
         const statsMaint = !!(statsRaw && statsRaw.maintenance);
@@ -1141,6 +1364,7 @@
            ждать отдельного запроса methodTick(). Второго источника порогов не заводим: paintByNorm и
            zoneColorForValue остаются как есть. */
         if (statsRes) statsData = statsRes;
+        if (statsRes) step('сеанс прибора', () => applyDeviceSession(statsRes));
         // Точек мало не из-за сбоя: прибор пересчитывает радон циклами
         // 10-60 минут, а повторы в историю не пишутся — иначе одно измерение
         // вошло бы в среднее несколько раз. Пишем это прямо под графиком,
@@ -1328,7 +1552,7 @@
       const now = Math.floor(Date.now() / 1000), cs = currentSessionFrom(testsCache, now);
       const r = await fetch('/api/history/range?max=1000&from=' + Math.max(cs.from, now - 6 * 3600), {cache: 'no-store'});
       const j = await r.json();
-      return Object.assign(cycleFromPoints(j.points, cs.from), { current: cs.from > 0, step: j.step || 1 });
+      return Object.assign(cycleFromPoints(j.points, cs.from), { current: testsCache.some(t => t && t.active), step: j.step || 1 });
     }
 
     /* (O3): результат cycleFromCurrentTest() кэшируется. Он стоит платы
@@ -1346,7 +1570,7 @@
       const now = Date.now();
       const last = (data && data.radon_last !== undefined) ? data.radon_last : null;
       const cs = currentSessionFrom(testsCache, Math.floor(now / 1000));
-      const key = last + '|' + cs.from;
+      const key = last + '|' + cs.from + '|' + testsCache.some(t => t && t.active);
       if (cycleCache && key === cycleCacheKey && (now - cycleCacheAt) < 300000) return cycleCache;
       cycleCache = await cycleFromCurrentTest();
       cycleCacheAt = now;
@@ -1414,10 +1638,16 @@
           : `счётчики платы прочитаны ${age} с назад${window.__logFetchedAt
               ? `, лог ниже — ${Math.round((Date.now() - window.__logFetchedAt) / 1000)} с назад` : ''}`;
       }
+      /* Э2.12: USB-вариант — последняя синхронизация с прибором (поля /api/system sync_last, sync_n, sync_min, xh_rows) */
+      const syncEl = document.getElementById('sync-note');
+      if (syncEl && window.__variant === 'usb' && system.sync_last !== undefined) {
+        syncEl.hidden = false;
+        syncEl.textContent = (system.sync_last > 0 ? 'последняя синхронизация ' + new Date(system.sync_last * 1000).toLocaleString('ru-RU') + ', записей ' + system.sync_n : 'синхронизации ещё не было') + ', интервал ' + system.sync_min + ' мин, строк в истории ' + system.xh_rows;
+      }
       document.getElementById('uptime').textContent = formatUptime(system.uptime_sec);
       document.getElementById('wifi-rssi').textContent = system.wifi_rssi ? `${system.wifi_rssi} dBm` : '—';
       document.getElementById('tx-power').textContent = system.wifi_tx_dbm !== null && system.ble_tx_dbm !== null ?
-        `Wi-Fi +${system.wifi_tx_dbm} dBm · BLE +${system.ble_tx_dbm} dBm` : '—';
+        `Wi-Fi +${system.wifi_tx_dbm} dBm` + (window.__variant === 'usb' ? '' : ` · BLE +${system.ble_tx_dbm} dBm`) : '—';
       /* Абсолютные байты сами по себе ни о чём не говорят: 8 МБ — это много или мало, зависит от общего объёма. Процент
          считаем от heap_total, который плата теперь отдаёт; без него доля бралась бы от выдуманного числа. */
       const heapEl = document.getElementById('free-heap');
@@ -1736,7 +1966,7 @@ function updateChartNote() {
    и суточные средние. Указание «раз в 10-60 минут» на уплотнённом участке было бы неверным описанием данных. */
   note.textContent = pts.length === 0
     ? 'данных пока нет — первая точка появится, когда прибор пересчитает значение'
-    : (mainHistoryLabel === 'вся история платы' ? 'вся история платы · ' : '')
+    : (mainHistoryLabel === 'вся история платы' ? 'вся история платы · ' : mainHistoryLabel === 'сеанс прибора' ? 'с начала сеанса прибора · ' : '')
       /* измерений, а не строк ответа — после уплотнения строка несёт w измерений,
          а при прореживании (max=300) строк меньше; total считает плата по всему интервалу */
       + 'Количество измерений: ' + ((history && history.total > 0) ? history.total : historyMeasurements(pts))
@@ -1806,7 +2036,7 @@ function resultsTableData() {
     ['Верхняя граница диапазона', rg ? r(rg.upper) : '—'],
     ['Нормативный уровень', r(a.c_rl)],
     ['Продолжительность теста', formatTestDuration(span)],   /* */
-    ['Начало теста', st > 0 ? new Date(st * 1000).toLocaleString('ru-RU', {dateStyle: 'short', timeStyle: 'short'}) : '—'],
+    [(stats && stats.test && stats.test.source === 'device') ? 'Начало сеанса прибора' : 'Начало теста', st > 0 ?new Date(st * 1000).toLocaleString('ru-RU', {dateStyle: 'short', timeStyle: 'short'}) : '—'],
     ['Количество измерений', cnt, colCount('c'), colCount('h')],
     ['Интервал измерений', fs(step), fs(medianStepSec(colPts('c'))), fs(medianStepSec(colPts('h')))]];
 }
@@ -3218,14 +3448,23 @@ function multiApplyPreset(span, btn) {
   multiUpdateStats();
 }
 
+/* «Сеанс прибора» — ряд с начала сеанса; прочие периоды выбираются как раньше по всей истории. */
 function multiBindPresets() {
   const presets = document.getElementById('multi-presets');
   if (!presets) return;
-  presets.querySelectorAll('button[data-span]').forEach(b => {
-    b.addEventListener('click', () => multiApplyPreset(b.dataset.span, b));
-  });
+  for (const b of presets.querySelectorAll('button[data-span]')) {
+    b.addEventListener('click', async () => {
+      const whole = b.dataset.span !== 'session';
+      if (deviceSessionFrom > 0 && whole !== multiWholeHistory) {
+        multiWholeHistory = whole;
+        if (series.some(s => s.name === 'текущая сессия') && window.multiAddBoardHistory) {
+          await window.multiAddBoardHistory();
+        }
+      }
+      multiApplyPreset(whole ? b.dataset.span : 'all', b);
+    });
+  }
 }
-
 /* Таблица пересчитывается за выбранный интервал. Раньше она считалась по всему ряду и не менялась ни от пресета, ни
    от зума: пользователь увеличивал сутки, а среднее оставалось годовым. Теперь точки отрезаются по текущему окну
    показа; если окна нет — берётся ряд целиком. */
@@ -3265,13 +3504,61 @@ function testsFormatSpan(sec) {
   const m = Math.floor((sec % 3600) / 60);
   return h > 0 ? `${h} ч ${m} мин` : `${m} мин`;
 }
-/* Ряд «текущая сессия» ранее загружался с from=0, то есть вся флеш-история (97 точек с 03.09 у замера из 6 изм.).
-   Теперь from = start идущего замера. Если идущего замера нет или его начало в будущем (расхождение часов браузера и
-   платы) — загружается вся история, и подпись это указывает. */
-function currentSessionFrom(tests, nowSec) {
+
+/* ряд и оценка по умолчанию — сначала сеанс прибора (с последнего сброса на приборе, /api/stats test.source === 'device');
+   затем идущий замер пользователя;
+   иначе вся история платы.
+   Замер пользователя не подменяет умолчание — его смотрят отдельной строкой в «Замерах» */
+function currentSessionFrom(tests, nowSec, devFrom = (typeof deviceSessionFrom === 'number' ? deviceSessionFrom : 0)) {
+  if (devFrom > 0 && devFrom <= nowSec) return { from: devFrom, label: 'сеанс прибора' };
+  /* идущий замер пользователя — отдельная строка в «Замерах», не подменяет умолчание */
   const cur = Array.isArray(tests) ? tests.find(t => t && t.active) : null;
   if (cur && cur.start > 0 && cur.start <= nowSec) return { from: cur.start, label: 'текущий замер' };
   return { from: 0, label: 'вся история платы' };
+}
+
+let deviceSessionFrom = 0;   /* эпоха начала сеанса прибора; 0 — неизвестно */
+let multiWholeHistory = false; /* на «Графиках» выбран другой период — ряд грузится с начала истории */
+
+/* с какого from грузить ряд «текущая сессия» на графике */
+function boardSeriesFrom(cs) {
+  if (multiWholeHistory && cs.label === 'сеанс прибора') return 0;
+  return cs.from;
+}
+
+/* чистая: dev_start из stats, если source === 'device', иначе 0 */
+function deviceSessionOf(st) {
+  if (st && st.test && st.test.source === 'device' && st.test.dev_start > 0) return st.test.dev_start;
+  return 0;
+}
+
+/* показать/скрыть пресет «session» и переставить aria-pressed */
+function showSessionPreset(from) {
+  const btn = document.querySelector('#multi-presets button[data-span="session"]');
+  if (!btn) return;
+  btn.hidden = !(from > 0);
+  /* сеанс активен — подсвечиваем session */
+  if (from > 0 && !multiWholeHistory) {
+    document.querySelectorAll('#multi-presets button').forEach(b => { b.setAttribute('aria-pressed', String(b === btn)); });
+  }
+  /* сеанс сброшен — pressed уходит на «все», остальные false */
+  if (from <= 0 && btn.getAttribute('aria-pressed') === 'true') {
+    const all = document.querySelector('#multi-presets button[data-span="all"]');
+    document.querySelectorAll('#multi-presets button').forEach(b => { b.setAttribute('aria-pressed', String(b === all)); });
+  }
+}
+
+/* сброс на приборе меняет from — всё перечитывается */
+function applyDeviceSession(st) {
+  const from = deviceSessionOf(st);
+  if (from === deviceSessionFrom) return;
+  deviceSessionFrom = from;
+  showSessionPreset(from);
+  if (testsCacheLoaded) loadInitialHistory();
+  if (series.some(s => s.name === 'текущая сессия') && typeof window.multiAddBoardHistory === 'function') {
+    window.multiAddBoardHistory();
+  }
+  renderTestsPanel();
 }
 let testsCacheLoaded = false;   /* список замеров ещё не приходил — from неизвестен */
 let boardSessionFrom = -1;      /* с какого from загружен ряд «текущая сессия» */
@@ -3305,7 +3592,7 @@ async function multiLoadTestsList() {
   /* замер начат или завершён — уже загруженный ряд текущей сессии
      перечитывается с нового начала, иначе он показывал бы прежний период. */
   if (series.some(s => s.name === 'текущая сессия') && typeof window.multiAddBoardHistory === 'function'
-      && currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)).from !== boardSessionFrom) {
+      && boardSeriesFrom(currentSessionFrom(testsCache, Math.floor(Date.now() / 1000))) !== boardSessionFrom) {
     window.multiAddBoardHistory();
   }
   /* то же для «Результатов измерений» */
@@ -3373,8 +3660,12 @@ function multiBind() {
   window.multiAddBoardHistory = async function () {
     if (!testsCacheLoaded) await multiLoadTestsList();   /* без списка замеров from не узнать */
     const cs = currentSessionFrom(testsCache, Math.floor(Date.now() / 1000));
-    boardSessionFrom = cs.from;
-    return multiAddFromBoard('текущая сессия', cs.from, 0);
+    boardSessionFrom = boardSeriesFrom(cs);
+    return multiAddFromBoard('текущая сессия', boardSessionFrom, 0);
+  };
+  // ряд идущего замера — история платы с его начала
+  window.multiAddRunSeries = function (name, from) {
+    return multiAddFromBoard(name, from, 0);
   };
   window.multiEnsureSession = function () {
     if (series.length === 0) window.multiAddBoardHistory();
@@ -3824,7 +4115,7 @@ function multiShowTooltip(clientX, clientY, lines) {
   /* Имя ряда — короткое (метка замера), а при единственном ряде его нет вовсе: цветной квадратик и так говорит, о каком
    ряде речь. Полное имя («замер 05.08.2025, 00:55:05») не влезало, и подсказка обрывалась. */
   const shortName = n => {
-    if (n === 'текущая сессия') return currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)).label;
+    if (n === 'текущая сессия') { const cs = currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)); return boardSeriesFrom(cs) === cs.from ? cs.label : 'вся история платы'; }
     const rows = (typeof testsPanelRows === 'function') ? testsPanelRows() : [];
     const row = rows.find(r => r.seriesName === n);
     return row ? row.title : n;
@@ -4617,7 +4908,7 @@ function verdictFacts(a) {
       return d.toLocaleDateString('ru-RU') + ' ' +
         d.toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
     };
-    rows.push('Начало теста: ' + fmt(from));
+    rows.push((!a.from && typeof stats === 'object' && stats && stats.test && stats.test.source === 'device' ? 'Начало сеанса прибора: ' : 'Начало теста: ') + fmt(from));
     /* конец теста конкретной датой и продолжительность в СУТКАХ —
        по ним человек находит строку в таблице UV(t)/Kp(t); «мес/сут/ч» остаётся
        рядом как привычная форма. */
@@ -4762,16 +5053,20 @@ function assessViewSource() {
       return { start: row.start, name: row.title, seriesName: row.seriesName };
     }
   }
+  const runRow = testsPanelRows().find(r => r.key === 'run');
+  if (runRow && series.find(x => x.name === runRow.seriesName)?.visible === true) {
+    return { start: 0, fromMin: runRow.from, name: runRow.title, seriesName: runRow.seriesName };
+  }
   const boardRow = testsPanelRows().find(r => r.key === 'board');
   if (boardRow && series.find(x => x.name === boardRow.seriesName)?.visible === true) {
     /* заключение по текущему замеру не начинается раньше его start */
     const cs = currentSessionFrom(testsCache, Math.floor(Date.now() / 1000));
-    return { start: 0, fromMin: cs.from, name: cs.from > 0 ? 'текущий замер' : 'история платы',
+    const from = boardSeriesFrom(cs);
+    return { start: 0, fromMin: from, name: from > 0 ? cs.label : 'история платы',
              seriesName: boardRow.seriesName };
   }
   return null;
 }
-
 async function assessFromView() {
   const out = document.getElementById('assess-arch-out');
   if (!out) return;
@@ -5189,18 +5484,46 @@ function testsPanelRows() {
   /* имя и объём идущего замера переехали СЮДА — раньше их несла
      отдельная строка снимка, которая дублировала эту. */
   const running = testsCache.find(t => t && t.active);
-  rows.push({
-    key: 'board',
-    seriesName: 'текущая сессия',
-    /* без идущего замера ряд — вся флеш-история, так и подписываем */
-    title: running ? (running.label ? 'текущий замер · ' + running.label : 'текущий замер') : 'вся история платы',
-    when: running ? new Date(running.start * 1000).toLocaleString('ru-RU') : 'все записи флеш',
-    meta: running ? `${running.points} изм · ${testsFormatSpan(running.span_sec)} · идёт сейчас` : '',
-    start: 0,
-    active: false,
-    deletable: false
-  });
-
+  const dev = deviceSessionFrom;   /* эпоха начала сеанса, 0 — неизвестно */
+  if (dev > 0) {
+    /* сеанс известен — ряд не про замер, а про историю/сеанс */
+    rows.push({
+      key: 'board',
+      seriesName: 'текущая сессия',
+      title: multiWholeHistory ? 'вся история платы' : 'сеанс прибора',
+      when: multiWholeHistory ? 'все записи флеш' : 'с ' + new Date(dev * 1000).toLocaleString('ru-RU'),
+      meta: '',
+      start: 0,
+      active: false,
+      deletable: false
+    });
+    /* идущий замер — отдельной строкой */
+    if (running) {
+      rows.push({
+        key: 'run',
+        seriesName: 'идущий замер ' + new Date(running.start * 1000).toLocaleString('ru-RU'),
+        title: running.label ? 'идущий замер · ' + running.label : 'идущий замер',
+        when: new Date(running.start * 1000).toLocaleString('ru-RU'),
+        meta: `${running.points} изм · ${testsFormatSpan(running.span_sec)} · идёт сейчас`,
+        start: 0,
+        from: running.start,
+        active: false,
+        deletable: false
+      });
+    }
+  } else {
+    /* сеанс неизвестен — как раньше: по running или вся флеш */
+    rows.push({
+      key: 'board',
+      seriesName: 'текущая сессия',
+      title: running ? (running.label ? 'текущий замер · ' + running.label : 'текущий замер') : 'вся история платы',
+      when: running ? new Date(running.start * 1000).toLocaleString('ru-RU') : 'все записи флеш',
+      meta: running ? `${running.points} изм · ${testsFormatSpan(running.span_sec)} · идёт сейчас` : '',
+      start: 0,
+      active: false,
+      deletable: false
+    });
+  }
   const sortedTests = [...testsCache].sort((a, b) => b.start - a.start);
   for (const test of sortedTests) {
     /* Снимок ИДУЩЕГО замера и строка «текущий замер» — одно и то же измерение, показанное дважды. Плата отклоняет
@@ -5297,6 +5620,8 @@ async function testsPanelToggle(row, checked) {
     if (checked && idx < 0) {
       if (row.key === 'board') {
         await window.multiAddBoardHistory();
+      } else if (row.key === 'run') {
+        await window.multiAddRunSeries(row.seriesName, row.from);
       } else {
         const pts = await multiFetchTestPoints(row.start);
         multiPutSeries({ name: row.seriesName, points: pts, visible: true, error: pts.length ? '' : 'за этот замер записей нет' });
@@ -5481,8 +5806,8 @@ async function methodTick() {
     const running = !!statsData.test.started && !finished;
     if (finished) {
       const dEnd = new Date(statsData.test.end * 1000).toLocaleDateString('ru-RU');
-      const dStart = new Date(statsData.test.start * 1000).toLocaleDateString('ru-RU');
-      const dn = assess.days;
+      const dStart = new Date((statsData.test.mstart || statsData.test.start) * 1000).toLocaleDateString('ru-RU');
+      const dn = Math.max(1, Math.floor((statsData.test.end - (statsData.test.mstart || statsData.test.start)) / 86400));
       const w = (dn % 10 === 1 && dn % 100 !== 11) ? 'сутки' : 'суток';
       testState.textContent = `Тест завершён ${dEnd} — шёл ${dn} ${w}, с ${dStart}`;
       testState.className = 'test-state';
@@ -5535,7 +5860,9 @@ async function methodTick() {
       btnFinish.className = canFinish ? 'btn-primary' : '';
       btnFinish.disabled = !canFinish;
       btnFinish.title = canFinish
-        ? 'Закрыть тест: данные останутся, заключение перестанет меняться'
+        ? (statsData.test.source === 'device'
+            ? 'Закрыть замер: он сохранится в списке; оценка по умолчанию продолжает считаться с начала сеанса прибора'
+            : 'Закрыть тест: данные останутся, заключение перестанет меняться')
         : (finished ? 'Тест уже завершён' : 'Измерений ещё нет');
     }
 
@@ -5550,6 +5877,9 @@ async function methodTick() {
    потере данных из оценки. Чистая функция (node-тест). */
 function startConfirmMessage(t) {
   t = t || {};
+  if (t.source === 'device') {
+    return 'Начать замер с текущего момента? Оценка по умолчанию по-прежнему считается с начала сеанса прибора; замер смотрите отдельной строкой в списке «Предыдущие тесты» на вкладке «Графики».';
+  }
   const already = !!t.started && !t.finished;
   const since = already && t.start ? new Date(t.start * 1000).toLocaleString('ru-RU') : '';
   return already
@@ -5787,10 +6117,10 @@ function otaWaitText(sec) {
   return 'жду ответ платы ' + sec + ' с' + (sec >= OTA_WAIT_HINT_S ? ' (дольше минуты: плата ещё проверяет образ, либо связь потеряна)' : '');
 }
 /* Сетевая ошибка без ответа платы. Список причин — предположение, в браузере не проверено. */
-function otaNetFailText(pct, sent) {
+function otaNetFailText(pct, sent, file = 'radex-gw-idf.bin') {
   return 'Прошивка не выполнена: сетевая ошибка ' + (sent ? 'после передачи образа (ответ платы не получен)' : 'на ' + pct + ' % передачи')
     + '. Ответа платы нет: связь оборвалась, либо плата отказала до приёма образа и закрыла соединение. Возможные причины: '
-    + 'выбран не тот файл (нужен radex-gw-idf.bin, не firmware.factory.bin); плата не в домашней сети; образ уже принят; '
+    + 'выбран не тот файл (нужен ' + file + ', не firmware.factory.bin); плата не в домашней сети; образ уже принят; '
     + 'идёт проверка нового образа (если плата уже прошивалась по Wi-Fi меньше 5 минут назад — подождите 5 минут). '
     + 'Иначе проверьте связь с платой и уровень сигнала Wi-Fi.'
     + (sent ? ' Если образ всё же был принят, плата перезагрузится сама: через 2–5 минут проверьте версию в /api/system.' : '')
@@ -5798,6 +6128,45 @@ function otaNetFailText(pct, sent) {
 }
 /* v1.14.3: конец чистых функций индикатора */
 
+/* v1.14.6: чистые функции варианта сборки */
+function otaFileName(variant) {
+  // имя файла прошивки по варианту
+  return variant === 'usb' ? 'radex-gw-idf-usb.bin' : 'radex-gw-idf.bin';
+}
+function otaCrossgrade(variant, name) {
+  // нужен ли crossgrade на другой вариант
+  var n = String(name || '');
+  var usb = /^radex-gw-idf-usb.*\.bin$/i.test(n);
+  var uni = /^radex-gw-idf(?!-usb).*\.bin$/i.test(n);
+  if (variant === 'universal' && usb) return 'usb';
+  if (variant === 'usb' && uni) return 'ble';
+  return '';
+}
+function otaCrossText(xg) {
+  // текст confirm() для crossgrade
+  var msg = xg === 'usb'
+    ? 'Перейти на USB-вариант (без Bluetooth)? Плата принимает его только когда прибор подключён по USB. Обратно — ручной загрузкой файла radex-gw-idf.bin.'
+    : 'Перейти на универсальный вариант (Bluetooth и USB)? Обратно — ручной загрузкой файла radex-gw-idf-usb.bin при приборе на USB.';
+  return msg + ' Плата перезагрузится; если новый образ не подтвердится за 5 минут, вернётся прежний.';
+}
+function applyVariant(variant, doc) {
+  // применяем USB-вариант: скрываем BT, правим текст; идемпотентно
+  if (variant !== 'usb') return;
+  var els, i, el;
+  els = doc.querySelectorAll('[data-bt]');
+  for (i = 0; i < els.length; i++) els[i].style.display = 'none';
+  els = doc.querySelectorAll('[data-bt-title]');
+  for (i = 0; i < els.length; i++) els[i].textContent = 'Журнал прибора';
+  el = doc.getElementById('btn-archive-replace');   /* Э2.12: замена участка архивом — только BLE-вариант */
+  if (el) el.hidden = true;
+  el = doc.getElementById('btn-archive');
+  if (el) el.textContent = 'Синхронизировать с прибором сейчас';
+  el = doc.getElementById('ota-hint');
+  if (el && el.innerHTML.indexOf('radex-gw-idf.bin') !== -1) {
+    el.innerHTML = el.innerHTML.split('radex-gw-idf.bin').join('radex-gw-idf-usb.bin');
+  }
+}
+/* v1.14.6: конец чистых функций варианта сборки */
 /* Обновление прошивки по сети: POST /api/ota, тело — файл radex-gw-idf.bin. Заголовок Content-Type:
    application/octet-stream обязателен (иначе ответ 415). Передача через XMLHttpRequest (нужен upload.onprogress,
    которого нет в fetch).
@@ -5824,8 +6193,9 @@ function otaNetFailText(pct, sent) {
   const guard = (e) => { e.preventDefault(); e.returnValue = ''; };
   btn.addEventListener('click', async () => {
     const f = input.files && input.files[0];
-    if (!f) { say('Выберите файл radex-gw-idf.bin', 'var(--err)'); return; }
-    if (!confirm('Прошить плату файлом ' + f.name + '? Плата перезагрузится; если новый образ не подтвердится за 5 минут, вернётся прежний.')) return;
+    if (!f) { say('Выберите файл ' + (window.__variant === 'usb' ? otaFileName('usb') : 'radex-gw-idf.bin'), 'var(--err)'); return; }
+    const xg = window.__variant ? otaCrossgrade(window.__variant, f.name) : '';   /* переход на другой вариант — только вручную */
+    if (!confirm(xg ? otaCrossText(xg) : 'Прошить плату файлом ' + f.name + '? Плата перезагрузится; если новый образ не подтвердится за 5 минут, вернётся прежний.')) return;
     btn.disabled = true;
     input.disabled = true;
     window.addEventListener('beforeunload', guard);
@@ -5835,7 +6205,7 @@ function otaNetFailText(pct, sent) {
     let sent = false, pct = 0, waitTimer = null;
     const res = await new Promise((resolve) => {
       const x = new XMLHttpRequest();
-      x.open('POST', '/api/ota');
+      x.open('POST', xg ? '/api/ota?crossgrade=' + xg : '/api/ota');
       x.setRequestHeader('Content-Type', 'application/octet-stream');
       x.upload.onprogress = (e) => {
         if (!e.lengthComputable) return;
@@ -5867,7 +6237,7 @@ function otaNetFailText(pct, sent) {
     btn.disabled = false;
     input.disabled = false;
     hideBar();
-    if (!res) { say(otaNetFailText(pct, sent), 'var(--err)'); return; }
+    if (!res) { say(otaNetFailText(pct, sent, window.__variant === 'usb' ? otaFileName('usb') : undefined), 'var(--err)'); return; }
     say('Прошивка не выполнена: ' + ((j && j.error) || ('HTTP ' + res.status)), 'var(--err)');
   });
 })();

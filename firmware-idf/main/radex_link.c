@@ -15,7 +15,78 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <sdkconfig.h>
 
+#if CONFIG_RADEX_VARIANT_USB
+// USB-вариант: канал один — USB; Bluetooth в образе нет
+static const char *TAG = "radex_link";
+
+#define LINK_BOOT_USB_WAIT_MS 3000
+#define LINK_TICK_MS 500
+
+static volatile radex_transport_t s_active = RADEX_TRANSPORT_NONE;
+
+static const char *tname(radex_transport_t t)
+{
+    return (t == RADEX_TRANSPORT_USB) ? "usb" : "none";
+}
+
+static void apply(void)
+{
+    radex_transport_t next = usbimpl_connected() ? RADEX_TRANSPORT_USB : RADEX_TRANSPORT_NONE;
+    if (next != s_active) {
+        ESP_LOGW(TAG, "канал связи с прибором: %s -> %s", tname(s_active), tname(next));
+        s_active = next;
+    }
+}
+
+static void link_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        apply();
+        ota_health_beat(OTA_H_LINK);
+        vTaskDelay(pdMS_TO_TICKS(LINK_TICK_MS));
+    }
+}
+
+void ble_radex_start(ble_radex_cb_t cb)
+{
+    usbimpl_start(cb);
+    int waited = 0;
+    while (waited < LINK_BOOT_USB_WAIT_MS && !usbimpl_connected()) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        waited += 100;
+    }
+    apply();
+    xTaskCreate(link_task, "radex_link", 3072, NULL, 4, NULL);
+}
+
+bool ble_radex_has_target(void) { return usbimpl_has_target(); }
+bool ble_radex_scanning(void) { return usbimpl_scanning(); }
+int ble_radex_found_json(char *buf, size_t len) { return usbimpl_found_json(buf, len); }
+bool ble_radex_set_target(const char *mac_str) { return usbimpl_set_target(mac_str); }
+bool ble_radex_target_mac(char *buf, size_t len) { return usbimpl_target_mac(buf, len); }
+void ble_radex_clear_target(void) { usbimpl_clear_target(); }
+bool ble_radex_connected(void) { return usbimpl_connected(); }
+uint32_t ble_radex_reads_ok(void) { return usbimpl_reads_ok(); }
+uint32_t ble_radex_read_errors(void) { return usbimpl_read_errors(); }
+uint32_t ble_radex_disconnects(void) { return usbimpl_disconnects(); }
+uint32_t ble_radex_open_fails(void) { return usbimpl_open_fails(); }
+void ble_radex_journal_init(void) { usbimpl_journal_init(); }
+void ble_radex_journal_request(void) { usbimpl_journal_request(); }
+bool ble_radex_journal_busy(void) { return usbimpl_journal_busy(); }
+bool ble_radex_journal_pending(void) { return usbimpl_journal_pending(); }
+int ble_radex_journal_json(char *buf, size_t len) { return usbimpl_journal_json(buf, len); }
+bool ble_radex_journal_get_result(radex_journal_t *out) { return usbimpl_journal_get_result(out); }
+
+radex_transport_t radex_link_transport(void) { return s_active; }
+const char *radex_link_transport_str(void) { return tname(s_active); }
+bool radex_link_bt_enabled(void) { return false; }
+bool radex_link_ble_stack_up(void) { return false; }
+bool radex_link_set_bt_enabled(bool on) { (void)on; return false; }
+#else   // универсальный вариант (Bluetooth + USB)
+#include "radon_stats.h"    // radon_stats_set_dev_session
 static const char *TAG = "radex_link";
 
 #define LINK_NVS_NS            "radex"   // то же пространство, что у выбора прибора (ble_radex.c)
@@ -94,9 +165,9 @@ static void apply(radex_transport_t next)
     if (next != s_active) {
         ESP_LOGW(TAG, "канал связи с прибором: %s -> %s", tname(s_active), tname(next));
         s_active = next;
+        if (next == RADEX_TRANSPORT_BLE) radon_stats_set_dev_session(0);   // по BLE начало сеанса прибора неизвестно
     }
 }
-
 static void link_task(void *arg)
 {
     (void)arg;
@@ -163,3 +234,4 @@ bool radex_link_set_bt_enabled(bool on)
     ESP_LOGW(TAG, "Bluetooth %s в настройках", on ? "включён" : "выключен");
     return true;
 }
+#endif

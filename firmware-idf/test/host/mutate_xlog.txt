@@ -1,0 +1,20 @@
+# Мутации этапа Э1 (план radex-storage-fix, Э1.11). Формат: имя|файл|тест (txr/txg/tsg)|метка в строке FAIL|sed-программа
+# Раннер: test/host/mutate_xlog.sh (в образе espressif/idf:v6.1, из каталога firmware-idf).
+crc_unchecked|main/xlog_rec.h|txg|кейс 2|s/    if (!xlog_crc_ok(r))    return XR_TORN;//
+head_first_hdr|main/xlog_ring.h|txg|кейс 3|s/if (seq > best_seq) {/if (best < 0) {/
+erase_unchecked|main/xlog_ring.h|txg|кейс 3|s/if (xlog_blank(r->buf, XLOG_SECTOR))/if (1)/
+used_sector_free|main/xlog_ring.h|txg|кейс 4|/xlog_sect_busy(const/,/^}/s/if (c == XR_LIVE || c == XR_SKIP) return 1;/if (0) return 1;/
+busy_any_header|main/xlog_ring.h|txg|кейс 10|s/if (xlog_hdr_ok(sec, &s, NULL)) return s != expect_seq;/if (xlog_hdr_ok(sec, \&s, NULL)) return 1;/
+no_head_extend|main/xlog_ring.h|txg|кейс 11:|s/r->head = nx; r->head_seq = r->head_seq + 1; r->hdr_bad++;/break;/
+no_first_extend|main/xlog_ring.h|txg|кейс 11б|s/if (hr == 1) { r->head = (int)XLOG_RING_FIRST;/if (0) { r->head = (int)XLOG_RING_FIRST;/
+no_chain_gap|main/xlog_ring.h|txg|кейс 12|s/if (ok) { cur = p; cur_seq = cur_seq - 1; count++; continue; }/if (0) { cur = p; }/
+foreign_as_empty|main/xlog_ring.h|txg|кейс 6|s/} else if (!nonblank) {/} else if (1) {/
+no_meta_repair|main/xlog_ring.h|txg|кейс 5|s/        if (ours) {/        if (0) {/
+boot_nvs_only|main/xlog_ring.h|txg|кейс 8|s/uint16_t m = (nvs_boot > r->head_boot) ? nvs_boot : r->head_boot;/uint16_t m = nvs_boot;/
+no_readback|main/xlog_ring.h|txg|кейс 9|s/if (memcmp(v, rec, 32) == 0) {/if (1) {/
+crc_27|main/xlog_rec.h|txr|28 байтам|s/xlog_put32(r + 28, xlog_crc32(0u, r, 28u));/xlog_put32(r + 28, xlog_crc32(0u, r, 27u));/
+nan_to_zero|main/xlog_rec.h|txr|NaN|s/if (isnan(t) || t < -60.0f/if (isnan(t)) return 0; if (t < -60.0f/
+live_after_spiffs|main/main.c|tsg|раньше radon_stats_add|/xlog_add_live(time(NULL)/d; s/^\(                            d.temperature, d.humidity);\)$/\1\n            xlog_add_live(time(NULL), dev, d.radon_last, d.radon_avg, d.temperature, d.humidity);/
+nvs_other_key|main/xlog.c|tsg|nvs_set|s/esp_err_t e = nvs_set_u16(h, "boot", v);/esp_err_t e = nvs_set_u16(h, "boot", v); nvs_set_u8(h, "x", 1);/
+stats_calls_xlog|main/radon_stats.c|tsg|radon_stats.c не зовёт|$a /* xlog_add_live */
+probe_back|main/main.c|tsg|Э0|s/^    xlog_start();/    xlog_probe_run(); xlog_start();/

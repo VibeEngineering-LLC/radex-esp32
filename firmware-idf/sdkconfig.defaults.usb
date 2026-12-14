@@ -1,0 +1,3 @@
+# USB-вариант (основной): Bluetooth выключен целиком — ни контроллера, ни стека в образе.
+CONFIG_BT_ENABLED=n
+CONFIG_RADEX_VARIANT_USB=y

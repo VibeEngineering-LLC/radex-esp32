@@ -244,3 +244,100 @@ body.multi-fs-lock{overflow:hidden}
 .scan-item-rssi{margin-top:var(--sp-1)}
 .scan-placeholder{color:var(--dim);font-style:italic}
 @media(min-width:640px){.scan-list{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}}
+
+/* вкладка «Системные»: список разделов слева (как у платы водопада) */
+.sys-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  margin-top: var(--sp-3);
+  min-height: 560px;
+}
+.sys-side {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 220px;
+  max-width: 260px;
+  border-right: 1px solid var(--line);
+  padding: var(--sp-3) 0;
+}
+.sec-link {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 16px;
+  border-left: 2px solid transparent;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: var(--fs-sm);
+}
+.sec-link span {
+  font-weight: 600;
+}
+.sec-link small {
+  font-size: 12px;
+  color: var(--dim);
+}
+.sec-link:hover,
+.sec-link.on {
+  background: var(--card);
+}
+.sec-link.on {
+  border-left-color: var(--ok);
+}
+.sec-link:hover span, .sec-link:hover small, .sec-link:hover { text-decoration: none; }
+.sec-link:focus-visible {
+  outline: 2px solid var(--ok);
+  outline-offset: -2px;
+}
+.sys-main {
+  flex: 999 1 520px;
+  min-width: 0;
+  padding: 0 0 0 var(--sp-4);
+}
+.sys-sec {
+  display: none;
+}
+.sys-sec.on {
+  display: block;
+}
+.sys-sec .section-title:first-child {
+  margin-top: var(--sp-3);
+}
+@media (max-width: 700px) {
+  .sys-layout {
+    display: block;
+    min-height: 0;
+  }
+  .sys-side {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    max-width: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    padding: 0;
+  }
+  .sys-side::-webkit-scrollbar {
+    display: none;
+  }
+  .sec-link {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    border-left: none;
+    border-bottom: 2px solid transparent;
+    justify-content: center;
+  }
+  .sec-link small {
+    display: none;
+  }
+  .sec-link.on {
+    border-bottom-color: var(--ok);
+  }
+  .sys-main {
+    padding: 0;
+  }
+}

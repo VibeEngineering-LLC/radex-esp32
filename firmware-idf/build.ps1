@@ -11,7 +11,8 @@
 # рядом появляется файл build\LOCAL_BUILD_DO_NOT_PUBLISH, и гейт
 # scripts\check_binary_secrets.py его отвергает. Публикации не подлежит.
 param(
-    [switch]$LocalWifi
+    [switch]$LocalWifi,
+    [ValidateSet('usb', 'ble')][string]$Variant = 'usb'
 )
 
 $p = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -19,5 +20,5 @@ $local = if ($LocalWifi) { "1" } else { "0" }
 if ($LocalWifi) {
     Write-Host "ЛОКАЛЬНАЯ сборка: в образ попадут сетевые данные. НЕ ПУБЛИКОВАТЬ." -ForegroundColor Yellow
 }
-docker run --rm -v "${p}:/project" -w /project -e RADEX_GW_LOCAL_WIFI=$local `
+docker run --rm -v "${p}:/project" -w /project -e RADEX_GW_LOCAL_WIFI=$local -e RADEX_VARIANT=$Variant `
     espressif/idf:v6.1 bash /project/build.sh

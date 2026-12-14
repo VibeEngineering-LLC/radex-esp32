@@ -1,0 +1,22 @@
+# Bluetooth-вариант (универсальный: BLE + USB). Подключается build.sh при RADEX_VARIANT=ble поверх sdkconfig.defaults.
+# ── Bluetooth: только BLE, Bluedroid ────────────────────────────────────────
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_CLASSIC_ENABLED=n
+CONFIG_BT_BLE_ENABLED=y
+CONFIG_BT_GATTC_ENABLE=y
+CONFIG_BT_GATTS_ENABLE=y
+CONFIG_BT_BLE_SMP_ENABLE=y
+
+# BLE 4.2 API обязателен: esp_ble_gattc_open() с типом адреса — функция из набора 4.2, без этой опции она не попадает
+# в библиотеку и линковка падает с undefined reference.
+CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+
+# BLE 5.0 ЯВНО выключен. Kconfig Espressif: «BLE 4.2 and BLE 5.0 cannot be used simultaneously». При обоих наборах
+# сразу стек молча переводит esp_ble_gattc_open() на extended-connect; после разрыва связи (rsn=0x8) контроллер
+# отвечает на него Cmd Disallowed, и
+# переподключение больше не проходит.
+CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
+
+# Максимальная мощность передатчика. Средний уровень сигнала -96 dBm, запаса нет — используется максимальная мощность чипа.
+CONFIG_BT_CTRL_DFT_TX_POWER_LEVEL_P20=y

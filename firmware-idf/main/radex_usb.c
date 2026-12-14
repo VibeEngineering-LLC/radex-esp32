@@ -349,7 +349,7 @@ static void j_run(void)
     s_jwork.n_summary_pkt = 1;
     uint32_t total = 0;
     for (uint8_t i = 0; i < h.n_sess; i++) total += h.sess[i].count;
-    if (h.chain_ok && total != (uint32_t)h.last_gidx + 1) {
+    if (h.chain_ok && total != (uint32_t)h.last_gidx + 1 && !radex_arch_sum_wrapped(total, h.last_gidx)) {
         snprintf(st, sizeof(st), "usb: header %lu != %u+1", (unsigned long)total, (unsigned)h.last_gidx);
         j_finish(false, st); return;
     }
@@ -493,6 +493,71 @@ bool usbi_get_header(radex_arch_hdr_t *h)
     return true;
 }
 
+// ── Начало текущего сеанса прибора (dev_session.h): отметка для оценки по умолчанию ──
+#include <stdlib.h>
+#include <time.h>
+#include "dev_session.h"
+#include "radon_stats.h"      // radon_stats_set_dev_session(int64_t start)
+
+static dev_session_key_t s_sess_key;
+static uint32_t          s_sess_s2000;   // начало сеанса по часам прибора, 0 — неизвестно
+static int64_t           s_sess_unix;    // то же в эпохе платы
+
+static bool dev_session_read(uint32_t *start)
+{
+    static radex_arch_hdr_t h;                  // большая структура — не на стек
+    radex_arch_rec_t recs[RADEX_ARCH_PAGE_RECS];
+
+    if (!usbi_get_header(&h) || h.last_gidx == 0xFFFF)
+        return false;
+
+    uint16_t gidx;
+    if (dev_session_first_gidx(&h, &gidx)) {
+        if (usbi_seek(gidx) && usbi_page(recs, RADEX_ARCH_PAGE_RECS) > 0
+            && dev_session_rec_ok(&h, &recs[0])) {
+            *start = recs[0].time_s2000;
+            return true;
+        }
+        *start = dev_session_prev_end(&h);
+        return false;                           // повторить на следующем опросе
+    }
+
+    // записи №1 в приборе уже нет или сеанс пуст
+    *start = dev_session_prev_end(&h);
+    return true;
+}
+
+static void dev_session_update(const radex_current_t *c)
+{
+    int64_t up = esp_timer_get_time() / 1000000;
+
+    if (dev_session_need_read(&s_sess_key, c->session, c->sessions, up)) {
+        uint32_t start = 0;
+        bool final = dev_session_read(&start);
+        if (final || start != 0)
+            s_sess_s2000 = start;               // при сбое чтения остаётся прежнее
+        if (final) {
+            s_sess_key.have    = true;
+            s_sess_key.session  = c->session;
+            s_sess_key.sessions = c->sessions;
+            s_sess_key.at_s    = up;
+        }
+    }
+
+    if (s_sess_s2000 == 0) {
+        s_sess_unix = 0;
+    } else if (s_have_dev_clock && radex_time_valid(time(NULL))) {
+        uint32_t dev_now = s_dev_clock_s2000
+                         + (uint32_t)(esp_timer_get_time() / 1000000 - s_dev_clock_up);
+        int64_t  u = dev_session_unix(s_sess_s2000, time(NULL), dev_now);
+        if (u != 0 && llabs(u - s_sess_unix) > 30) {   // порог 30 с — не дрожало от опроса к опросу
+            s_sess_unix = u;
+            ESP_LOGI(TAG, "начало сеанса прибора: %lld (эпоха платы)", (long long)u);
+        }
+    }
+
+    radon_stats_set_dev_session(s_sess_unix);
+}
 // ── Главная задача ───────────────────────────────────────────────────────
 static void radex_usb_task(void *arg)
 {
@@ -509,6 +574,7 @@ static void radex_usb_task(void *arg)
             if (!dev_open()) { vTaskDelay(pdMS_TO_TICKS(USB_OPEN_RETRY_MS)); continue; }
             next_poll_us = 0;
             consec_err = 0;
+            s_sess_key.have = false;   // переподключение — начало сеанса прибора перечитать
         }
         if (s_j_pending && !s_j_busy) { j_run(); continue; }
         if (radex_archive_run()) continue;   // загрузка архива (шина принадлежит заданию, опрос ждёт)
@@ -518,6 +584,7 @@ static void radex_usb_task(void *arg)
             if (poll_current(&c)) {
                 consec_err = 0;
                 publish_current(&c);
+                dev_session_update(&c);   // сброс на приборе меняет начало окна оценки
 #if CONFIG_RADEX_USB_CLOCK_SYNC
                 clock_sync_maybe();
 #endif

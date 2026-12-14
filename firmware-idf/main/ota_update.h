@@ -3,8 +3,14 @@
 #include <esp_http_server.h>
 #include "ota_check.h"
 
-// POST /api/ota: тело — radex-gw-idf.bin; пароля нет, доступ — как у остальных /api/*.
+// POST /api/ota[?crossgrade=usb|ble]: тело — <имя проекта>.bin; пароля нет, доступ — как у остальных /api/*.
 esp_err_t ota_http_handler(httpd_req_t *req);
+esp_err_t ota_http_locked(httpd_req_t *req);   // то же под замком — этот обработчик и регистрируется
+// Для обновления с GitHub (ota_github.c): замок раздела, решение о приёме, отметка «образ принят».
+bool ota_try_claim(void);
+void ota_release(void);
+int  ota_gate_now(void);
+void ota_mark_done(void);
 // Вызвать в начале app_main: журнал режима отката и загрузчика, признак «образ на
 // проверке». Задачу подтверждения не создаёт.
 void ota_boot_check(void);

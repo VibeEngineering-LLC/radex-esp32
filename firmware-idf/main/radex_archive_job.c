@@ -12,6 +12,7 @@
 // собственным содержимым (±180 с) и освобождается от сглаженных дублей первой сборки (r3, hist_merge.h).
 // Внутренняя RAM: задание своей памяти не берёт, все буферы — PSRAM; стек — задачи radex_usb (в конце задания в лог
 // пишется его минимальный запас).
+#include "sdkconfig.h"
 #include "radex_archive_job.h"
 #include "radex_archive.h"
 #include "radex_usb_internal.h"
@@ -173,6 +174,159 @@ static void io_progress(void *c, uint32_t read, uint32_t want)
 
 static const radex_arch_io_t IO = { io_header, io_seek, io_page, io_cancel, io_progress };
 
+#if CONFIG_RADEX_VARIANT_USB
+#include "xlog.h"
+#include "xlog_sync.h"
+#include "xh.h"
+#include "nvs.h"
+
+static int64_t  s_sync_next_us;
+static int64_t  s_sync_last;      /* unix */
+static int      s_sync_rc;
+static uint32_t s_sync_n;
+static uint32_t s_dev_total;
+static uint32_t s_sync_rescan;
+static xsync_anchor_t s_anchor;
+static bool     s_anchor_ok;
+static uint8_t  s_sync_min;       /* 0 = not loaded */
+
+static unsigned sync_min(void)
+{
+    if (s_sync_min) return s_sync_min;
+    unsigned v = 10;
+    nvs_handle_t h;
+    if (nvs_open("radon", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t b;
+        if (nvs_get_u8(h, "sync_min", &b) == ESP_OK) v = b;
+        nvs_close(h);
+    }
+    if (v < 10) v = 10;
+    if (v > 60) v = 60;
+    s_sync_min = (uint8_t)v;
+    return v;
+}
+
+typedef struct { ctx_t x; radex_arch_hdr_t *h; radex_arch_info_t info; } sy_t;
+
+static int sy_header(void *u, uint16_t *last, uint32_t *total, int64_t *off)
+{
+    sy_t *s = (sy_t *)u;
+    s->x.pages = 0;
+    s->x.t0_us = esp_timer_get_time();
+    int rc = radex_arch_header(&IO, &s->x, s->h, &s->info);
+    rc = xsync_hdr_fix(rc, s->h, &s->info);   /* В3: больше 26 сеансов, кольцо перезаписано */
+    if (rc != 0) return -1;
+    if (!s->x.have_clk || time(NULL) < 1700000000) return 1;
+    *last = s->info.last_gidx;
+    *total = s->info.total;
+    *off = s->x.hdr_board - (int64_t)s->x.hdr_dclk;
+    return 0;
+}
+
+static int sy_read(void *u, uint32_t want, radex_arch_pt_t *pts, uint32_t *got)
+{
+    sy_t *s = (sy_t *)u;
+    radex_arch_info_t i2 = s->info;
+    if (want > i2.total) {   /* В3: полное кольцо при неполной цепочке сеансов */
+        i2.total = want;
+        i2.ring = true;
+    }
+    int rc = radex_arch_read_body(&IO, &s->x, s->h, pts, XSYNC_RING, want, &i2);
+    if (rc != 0) return -1;
+    *got = i2.read;
+    return 0;
+}
+
+static int sy_append(void *u, const uint8_t rec[32])
+{
+    (void)u;
+    int rc = xlog_append_rec(rec);
+    if (rc == 0) xh_add_rec(rec);
+    return rc;
+}
+
+static int sy_iter(void *u, int (*cb)(void *, const uint8_t[32]), void *c)
+{
+    (void)u;
+    return xlog_iter_all(cb, c);
+}
+
+static void job_sync(void)
+{
+    if (!xlog_usb_ready()) {
+        s_sync_rc = -5;
+        st_state(AS_ERR, "notready");
+        s_sync_next_us = esp_timer_get_time() + 60 * 1000000LL;
+        return;
+    }
+    if (!s_anchor_ok)
+        s_anchor_ok = xlog_anchor_get(&s_anchor);
+
+    sy_t sy = {0};
+    sy.h = (radex_arch_hdr_t *)psram(sizeof(radex_arch_hdr_t));
+    radex_arch_pt_t *pts = (radex_arch_pt_t *)psram(XSYNC_RING * sizeof(radex_arch_pt_t));
+    xsync_key_t *keys = (xsync_key_t *)psram(XSYNC_RING * sizeof(xsync_key_t));
+    if (!sy.h || !pts || !keys) {
+        free(sy.h);
+        free(pts);
+        free(keys);
+        s_sync_rc = -6;
+        s_sync_next_us = esp_timer_get_time() + 60 * 1000000LL;
+        st_state(AS_ERR, "alloc");
+        return;
+    }
+
+    st_state(AS_READ, NULL);
+    xsync_io_t io = { sy_header, sy_read, sy_append, sy_iter, &sy, pts, keys, POLL_S };
+    xsync_res_t res = {0};
+    xh_bulk_begin();   /* В6: одна сортировка на всю синхронизацию */
+    int rc = xsync_run(&io, &s_anchor, time(NULL), &res);
+    xh_bulk_end();
+
+    free(sy.h);
+    free(pts);
+    free(keys);
+
+    portENTER_CRITICAL(&s_mux);
+    s_st.total = res.total;
+    s_st.read  = res.read;
+    s_st.added = res.written;
+    s_st.dup   = res.dup;
+    portEXIT_CRITICAL(&s_mux);
+
+    s_sync_rc = rc;
+    if (rc == 0) {
+        s_sync_last   = time(NULL);
+        s_sync_n      = res.written;
+        s_dev_total   = res.total;
+        s_sync_rescan += res.rescan;
+    }
+    st_state(rc == 0 || rc == 1 ? AS_DONE : AS_ERR,
+             rc == 0 ? "" : rc == 1 ? "noclock" : "sync");
+
+    if (rc == -4 || rc == -5)
+        s_sync_next_us = esp_timer_get_time() + 60 * 1000000LL;
+    else
+        s_sync_next_us = esp_timer_get_time() + (int64_t)sync_min() * 60 * 1000000LL;
+
+    ESP_LOGI(TAG, "sync rc=%d read=%u written=%u dup=%u rescan=%u",
+             rc, (unsigned)res.read, (unsigned)res.written, (unsigned)res.dup, (unsigned)res.rescan);
+}
+
+static bool sync_due(void)
+{
+    uint32_t d;
+    return usbi_dev_clock(&d) && esp_timer_get_time() >= s_sync_next_us;
+}
+
+int radex_sync_json(char *buf, size_t n)
+{
+    return snprintf(buf, n,
+        "\"sync_last\":%lld,\"sync_rc\":%d,\"sync_n\":%u,\"dev_total\":%u,\"sync_min\":%u,\"sync_rescan\":%u",
+        (long long)s_sync_last, s_sync_rc, (unsigned)s_sync_n, (unsigned)s_dev_total, sync_min(), (unsigned)s_sync_rescan);
+}
+#endif
+#if !CONFIG_RADEX_VARIANT_USB   /* Э2.7: загрузка, предпросмотр и замена — только BLE-вариант */
 static int cmp_hp(const void *a, const void *b)
 {
     int64_t x = ((const hist_pt_t *)a)->ts, y = ((const hist_pt_t *)b)->ts;
@@ -522,10 +676,17 @@ static void job_replace(bool dry)
     trows = psram((size_t)(nn + 1u) * sizeof(*trows));
     if (!rows || !wrk || !trows) { fail(RADEX_ARCH_ERR_CAP); goto out; }
     uint32_t k = 0;
-    for (int64_t i = (int64_t)info.read - 1; i >= 0; i--) {
+    for (int64_t i = (int64_t)radex_arch_replace_span(&info, h->sess[0].count) - 1; i >= 0; i--) {
         if (pts[i].skip == 0) radex_arch_pt_to_row(&pts[i], offset, &rows[k++]);
     }
+    nn = k;
+    if (nn == 0) { fail(RADEX_ARCH_ERR_EMPTY); goto out; }
     qsort(rows, nn, sizeof(*rows), cmp_row_ts);
+    if (info.ring) {   // старее архива на плате остаются точки, которых в приборе уже нет — границу замены сдвигаем внутрь
+        uint32_t cut = radex_arch_ring_trim(rows, nn, lag);
+        nn -= cut;
+        memmove(rows, rows + cut, (size_t)nn * sizeof(*rows));
+    }
     portENTER_CRITICAL(&s_mux);
     s_st.rlo = rows[0].ts;
     s_st.rhi = rows[nn - 1].ts;
@@ -623,6 +784,7 @@ out:
     free(trows);
 }
 
+#endif   /* !CONFIG_RADEX_VARIANT_USB */
 // Запрос принят, а задача radex_usb его не взяла (нет прибора, задача занята): по таймауту запрос снимается, чтобы
 // страница не ждала вечно, а чтение журнала (ble_radex_journal_busy) не считалось занятым.
 static void req_expire(void)
@@ -639,6 +801,9 @@ static void req_expire(void)
 // Прибор пропал (USB отключён): непринятый запрос снимается, устаревший предпросмотр сбрасывается.
 void radex_archive_device_lost(void)
 {
+    #if CONFIG_RADEX_VARIANT_USB
+    s_sync_next_us = 0;   /* прибор переподключится — синхронизация сразу */
+#endif
     portENTER_CRITICAL(&s_mux);
     if (!s_running) {
         if (s_req != 0) {
@@ -695,11 +860,22 @@ bool radex_archive_run(void)
     s_req = 0;
     if (kind) s_running = true;
     portEXIT_CRITICAL(&s_mux);
+    #if CONFIG_RADEX_VARIANT_USB
+    (void)max;
+    if (!kind) {
+        if (!sync_due()) return false;
+        s_running = true;
+        kind = RADEX_ARCH_KIND_LOAD;
+    }
+    if (kind == RADEX_ARCH_KIND_LOAD) job_sync();   /* Э2.5: POST /api/archive/start — синхронизация сейчас */
+    else st_state(AS_ERR, "usb");
+#else
     if (!kind) return false;
     if (kind == RADEX_ARCH_KIND_PREVIEW) job_preview();
     else if (kind == RADEX_ARCH_KIND_REPLACE_DRY) job_replace(true);
     else if (kind == RADEX_ARCH_KIND_REPLACE) job_replace(false);
     else job_load(max);
+#endif
     s_running = false;
     unsigned hw = (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));
     ESP_LOGI(TAG, "задание завершено, минимальный запас стека radex_usb: %u Б; живых точек очереди потеряно за всё время: %u", hw,

@@ -99,6 +99,14 @@ typedef struct {
     bool     chain_ok;      // дошли до самой старой (prev_gidx == 0xFFFF)
     radex_arch_sess_t sess[RADEX_ARCH_MAX_SESS];
 } radex_arch_hdr_t;
+// Память прибора — кольцо на 10000 записей (измерено на MR107ion): сквозной индекс идёт по модулю 10000, а заголовок
+// перечисляет и уже затёртые записи. Тогда сумма count сессий больше last_gidx + 1 ровно на k * 10000.
+#define RADEX_ARCH_RING 10000u
+static inline bool radex_arch_sum_wrapped(uint32_t sum, uint16_t last_gidx)
+{
+    uint32_t base = (uint32_t)last_gidx + 1u;
+    return last_gidx < RADEX_ARCH_RING && sum > base && (sum - base) % RADEX_ARCH_RING == 0u;
+}
 bool radex_parse_arch_hdr(const uint8_t *res, size_t n, radex_arch_hdr_t *out);
 
 // Страница архива (0x0C0E): u32 длина, затем записи по 22 байта, номера по убыванию.

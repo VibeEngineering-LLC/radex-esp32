@@ -14,6 +14,7 @@ t tu "" test/host/test_label_utf8.c main/label_utf8.c
 t tg "" test/host/test_radon_test_guard.c
 t tjc "" test/host/test_journal_calib.c
 t thc "" test/host/test_http_cache.c
+t tgh "" test/host/test_ota_gh.c
 t tcc "" test/host/test_cnt_cache.c
 if [ -f test/host/radex_usb_vectors.txt ]; then t tue test/host/radex_usb_vectors.txt test/host/test_radex_ekosf.c main/radex_ekosf.c; else echo "SKIP: tue (radex_usb_vectors.txt нет в репозитории)"; fi
 if [ -f test/host/radex_usb_vectors.txt ]; then t tus test/host/radex_usb_vectors.txt test/host/test_radex_sessions.c main/radex_ekosf.c main/radex_journal_parse.c; else echo "SKIP: tus (radex_usb_vectors.txt нет в репозитории)"; fi
@@ -24,11 +25,20 @@ t tsw "" test/host/test_hist_swap.c main/hist_swap.c
 t trp "" test/host/test_hist_replace.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c
 t tlm "" test/host/test_live_match.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
 t thb "" test/host/test_radex_hdr_b3.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
+t trg "" test/host/test_radex_ring.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
+t txl "" test/host/test_xlog_part.c
+t txr "" test/host/test_xlog_rec.c
+t txg "" test/host/test_xlog_ring.c
+t txs "" test/host/test_xlog_sync.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
+t txh "" test/host/test_xh_stream.c main/hist_merge.c
+t txi "" test/host/test_xh_import.c main/hist_merge.c
+t txw "" test/host/test_xh_wrap.c main/hist_merge.c
 t thw "" test/host/test_hist_wr.c
 t thy "" test/host/test_hist_wr_retry.c
 t tfg "" test/host/test_fs_guard.c -Wl,--wrap=fflush -Wl,--wrap=fsync -Wl,--wrap=fclose
 t tvg "" test/host/test_v145_gate.c
 t tha "" test/host/test_hist_agg.c
+t tds "" test/host/test_dev_session.c
 t tot "" test/host/test_ota_check.c
 t trb "" test/host/test_hist_rebase.c main/hist_merge.c
 t tsp "" test/host/test_hist_spiffs.c main/hist_merge.c
@@ -37,6 +47,10 @@ t tsg "" test/host/test_src_gate.c
 t tho "" test/host/test_hist_out.c
 # v1.14.5: main/radon_stats.c whole (unity build) on ESP-IDF stubs test/host/stubs; firmware-only warnings relaxed (IDF flags differ)
 t trs "" test/host/test_rs_behav.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c -std=gnu99 -Wno-unused-variable -Wno-unused-parameter -Wno-sign-compare -Itest/host/stubs -Wl,--wrap=fopen -Wl,--wrap=fsync
+# rc9: USB branch of radon_stats.c (review B1: it was not compiled by host tests) + review B2-B6 regressions
+t tru "" test/host/test_rs_usb.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c -std=gnu99 -DCONFIG_RADEX_VARIANT_USB=1 -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Itest/host/stubs
+t tes "" test/host/test_e2_sync.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
+t tex "" test/host/test_e2_xh.c main/hist_merge.c
 # opt2 (review of opt1, P-3): handler bodies cut verbatim from main/web_server.c and main/radon_stats.c, httpd/NVS/heap stubs
 if sh test/host/ws_extract.sh . /tmp/wsx; then t two "" test/host/test_ws_out.c main/hist_merge.c -I/tmp/wsx -Wl,--wrap=fopen -Wl,--wrap=fclose; else f=$((f+1)); fi
 echo "C-TESTS: built=$n failed=$f"
@@ -64,4 +78,5 @@ node "$here/test_ota_refuse.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LA
 node "$here/test_page_poll.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_chart_raf.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_page_storage.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_variant_ui.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 exit $f

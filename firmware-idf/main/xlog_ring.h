@@ -160,6 +160,21 @@ static inline int xlog_ring_chain(const xlog_ops_t *ops, int head, uint32_t head
 }
 /* ---------- advance (defined before append) ---------- */
 
+#if XLOG_WRAP
+/* rc15: сектор стёрт целиком; чтение по ячейкам, буфер сектора не занимается */
+static inline int xlog_sect_blank(const xlog_ops_t *ops, int s)
+{
+    for (uint32_t i = 0; i < XLOG_CELLS; i++) {
+        uint8_t c[32];
+        if (ops->read(ops->ctx, xlog_sect_off(s) + i * XLOG_REC, c, 32) != 0)
+            return 0;
+        if (!xlog_blank(c, 32u))
+            return 0;
+    }
+    return 1;
+}
+#endif
+
 static inline int xlog_ring_advance(xlog_ring_t *r)
 {
     int wrap = 0;
@@ -179,14 +194,20 @@ static inline int xlog_ring_advance(xlog_ring_t *r)
         r->state = XS_ERROR;
         return -1;
     }
+    int evict = wrap;
     if (!wrap) {
         if (xlog_sect_busy(r->buf, seq)) {   /* records or another seq: never erased (Э1.7 п.2) */
+#if XLOG_WRAP
+            /* rc15: в цепочке все сектора, кроме этого, — он старейший, его стирание при обороте прервано питанием; довести вытеснение.
+               При более короткой цепочке содержимое неизвестно — не стирается. */
+            if (r->used_sect == XLOG_RING_N - 1u) evict = 1;
+            else
+#endif
+            {
             r->state = XS_FULL;
             return -1;
+            }
         }
-    } else {
-        if (r->evict) r->evict(r->evict_u, r->buf);
-        r->evicted++;
     }
     int grow = !wrap;
 
@@ -194,15 +215,22 @@ static inline int xlog_ring_advance(xlog_ring_t *r)
     for (int attempt = 0; attempt < 2 && !ok; attempt++) {
         if (ops->erase(ops->ctx, xlog_sect_off(nx), XLOG_SECTOR) != 0)
             continue;
+#if XLOG_WRAP
+        /* r->buf хранит старое содержимое для r->evict */
+        if (xlog_sect_blank(ops, nx)) ok = 1;
+#else
         if (ops->read(ops->ctx, xlog_sect_off(nx), r->buf, XLOG_SECTOR) != 0)
             continue;
         if (xlog_blank(r->buf, XLOG_SECTOR))
             ok = 1;
+#endif
     }
     if (!ok) {
         r->state = XS_ERROR;
         return -1;
     }
+    /* rc15: строки копии убираются только после подтверждённого стирания: при отказе записи остаются и во флеше, и в копии */
+    if (evict) { if (r->evict) r->evict(r->evict_u, r->buf); r->evicted++; }
 
     uint8_t h[32];
     xlog_hdr_pack(h, seq, r->boot);
@@ -227,7 +255,6 @@ static inline int xlog_ring_advance(xlog_ring_t *r)
     r->head_boot = r->boot;
     return 0;
 }
-
 /* ---------- open ---------- */
 
 static inline int xlog_ring_open(xlog_ring_t *r, const xlog_ops_t *ops, uint8_t *buf, uint16_t nvs_boot)
@@ -353,9 +380,14 @@ static inline int xlog_ring_open(xlog_ring_t *r, const xlog_ops_t *ops, uint8_t 
         hr = xlog_sect_has_recs(ops, nx);
         if (hr < 0) { r->state = XS_ERROR; return XS_ERROR; }
         if (hr != 1) break;
+#if XLOG_WRAP
+        /* rc15: в цепочке все сектора, кроме этого, — он старейший с прерванным стиранием, а не голова без заголовка */
+        int o, k = xlog_ring_chain(ops, r->head, r->head_seq, &o);
+        if (k < 0) { r->state = XS_ERROR; return XS_ERROR; }
+        if (k >= (int)XLOG_RING_N - 1) break;
+#endif
         r->head = nx; r->head_seq = r->head_seq + 1; r->hdr_bad++;
     }
-
     /* step 6: head sector -> pos, head_boot, used_sect */
     if (r->head >= 0) {
         if (ops->read(ops->ctx, xlog_sect_off(r->head), buf, XLOG_SECTOR) != 0) { r->state = XS_ERROR; return XS_ERROR; }
@@ -407,6 +439,26 @@ static inline int xlog_ring_append(xlog_ring_t *r, const uint8_t rec[32])
         uint32_t off = xlog_sect_off(r->head) + r->pos * XLOG_REC;
         r->pos++;
 
+#if XLOG_WRAP
+        uint8_t v[32];
+        /* rc15: исход записи решает содержимое этой же ячейки, а не код возврата: запись могла лечь во флеш и при ошибке. Ячейка не читается —
+           отказ без записи в следующую, иначе в журнале две одинаковые записи. */
+        (void)ops->write(ops->ctx, off, rec, 32);
+        {
+            int rd_ok = 0;
+            for (int i = 0; i < 3; i++) {
+                if (ops->read(ops->ctx, off, v, 32) == 0) {
+                    rd_ok = 1;
+                    break;
+                }
+            }
+            if (!rd_ok) {
+                r->wr_fail++;
+                r->state = XS_ERROR;
+                return -1;
+            }
+        }
+#else
         if (ops->write(ops->ctx, off, rec, 32) != 0) {
             r->torn++;
             continue;
@@ -416,6 +468,7 @@ static inline int xlog_ring_append(xlog_ring_t *r, const uint8_t rec[32])
             r->torn++;
             continue;
         }
+#endif
         if (memcmp(v, rec, 32) == 0) {
             r->n++;
             r->records++;
@@ -427,7 +480,6 @@ static inline int xlog_ring_append(xlog_ring_t *r, const uint8_t rec[32])
     r->state = XS_ERROR;
     return -1;
 }
-
 /* ---------- iterator ---------- */
 
 static inline int xlog_ring_iter(const xlog_ops_t *ops, uint8_t *buf, int head, uint32_t head_seq, uint32_t pos, int (*cb)(void *u, const uint8_t rec[32]), void *u)

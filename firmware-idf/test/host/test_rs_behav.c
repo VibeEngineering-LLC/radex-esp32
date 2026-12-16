@@ -751,13 +751,102 @@ static void t_dev_session(void)
     radon_stats_set_dev_session(0);
     radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
 
-    CHECK(strstr(b, "\"choice\":\"session\"") != NULL, "nodev: выбранный сеанс считается без прибора");
+    CHECK(strstr(b, "\"choice\"") == NULL, "nodev: BLE не отдаёт выбор даты (оценка как в базе 7bfbea2)");
     CHECK(strstr(b, "\"source\":\"user\"") != NULL, "nodev: source user");
 
     /* Очистка состояния */
     radon_stats_set_dev_session(0);
     t_reset();
 }
+static void t_ble_days(void)
+{
+    radon_assess_t o;
+    radon_assess_t p;
+    float uv, kp;
+
+    /* Сброс и подготовка истории: первая точка за 3 суток до T0 */
+    t_reset();
+    t_hist(100, T0 - 3 * 86400LL, 1800);
+
+    /* Через историю с явной границей from: сутки считаются от from */
+    radon_stats_assess_range((time_t)(T0 - 5 * 86400LL), 0, 200.0f, 0.3f, false, &o);
+    CHECK(o.days == 4, "BLE сутки: при заданной границе from ожидалось 4 сутки");
+    find_uv_kp(4, false, &uv, &kp);
+    CHECK(o.uv == uv, "BLE сутки: коэффициент uv должен совпадать с таблицей для 4 суток");
+    CHECK(o.kp == kp, "BLE сутки: коэффициент kp должен совпадать с таблицей для 4 суток");
+
+    /* Тот же срок без границы: сутки считаются от первой точки */
+    radon_stats_assess_range(0, 0, 200.0f, 0.3f, false, &o);
+    CHECK(o.days == 2, "BLE сутки: без границы ожидалось 2 сутки от первой точки");
+
+    /* Прямой путь итоговой функции с отметкой старта раньше первой точки */
+    time_t first = (time_t)(T0 - 3 * 86400LL);
+    time_t last = first + 99 * 1800;
+
+    rs_assess_finish(&p, 100 * 12.5, 100, first, last,
+                     (time_t)(T0 - 5 * 86400LL), 200.0f, 0.3f, false);
+    CHECK(p.days == 4, "BLE сутки: rs_assess_finish с отметкой старта ожидалось 4 сутки");
+
+    rs_assess_finish(&p, 100 * 12.5, 100, first, last,
+                     0, 200.0f, 0.3f, false);
+    CHECK(p.days == 2, "BLE сутки: rs_assess_finish без отметки старта ожидалось 2 сутки");
+
+    /* Путь /api/stats: отметка старта «сейчас», история начинается на сутки позже отметки */
+    char b[8192];
+    t_reset();
+    CHECK(radon_stats_start_test(), "BLE сутки: start_test");
+    long long S = (long long)radon_stats_test_start();
+    t_hist(100, S + 86400LL, 1800);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"days\":3") != NULL, "BLE сутки: /api/stats считает сутки от отметки старта (3), как база");
+    t_reset();
+}
+static void t_ble_assess(void)
+{
+    char b[8192];
+    char w[96];
+
+    /* Сброс хранилища и состояний выбора */
+    t_reset();
+    memset(&s_ast, 0, sizeof s_ast);
+    s_ast_loaded = false;
+    s_ast_sess = -1;
+    s_ast_sess_start = 0;
+    t_ast_len = 0;
+    radon_stats_set_dev_session(0);
+
+    /* История 5 суток: 240 точек, шаг 1800 с */
+    t_hist(240, T0 - 5 * 86400LL, 1800);
+
+    /* Оценка без запроса даты */
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"choice\"") == NULL, "BLE: поле choice не должно присутствовать");
+    CHECK(strstr(b, "\"unset\"") == NULL, "BLE: поле unset не должно присутствовать");
+    CHECK(strstr(b, "\"days\":4") != NULL, "BLE: оценка должна дать days=4");
+    CHECK(strstr(b, "\"crit1\"") != NULL, "BLE: оценка посчитана без запроса даты");
+
+    /* Выбор даты в BLE игнорируется */
+    snprintf(w, sizeof w, "%lld", T0 - 86400LL);
+    radon_stats_assess_start_set(w);
+    s_ast_loaded = false;
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"choice\"") == NULL, "BLE: после выбора даты поле choice не появляется");
+    CHECK(strstr(b, "\"unset\"") == NULL, "BLE: после выбора даты поле unset не появляется");
+    CHECK(strstr(b, "\"days\":4") != NULL, "BLE: после выбора даты days всё равно 4");
+
+    /* Тот же срок на другом пути */
+    radon_assess_t o;
+    radon_stats_assess_range(0, 0, 200.0f, 0.3f, false, &o);
+    CHECK(o.days == 4, "BLE: assess_range возвращает days=4");
+
+    /* Очистка */
+    radon_stats_set_dev_session(0);
+    memset(&s_ast, 0, sizeof s_ast);
+    s_ast_loaded = false;
+    t_ast_len = 0;
+    t_reset();
+}
+#if CONFIG_RADEX_VARIANT_USB   /* rc15: выбор даты — только USB; тот же контракт проверяет test_rc15_usb.c, BLE — t_ble_assess */
 static void t_assess_choice(void)
 {
     char b[8192];
@@ -876,6 +965,7 @@ static void t_assess_choice(void)
     t_ast_len = 0;
     t_reset();
 }
+#endif   /* CONFIG_RADEX_VARIANT_USB */
 /* === Точка входа === */
 
 int main(void)
@@ -900,7 +990,11 @@ int main(void)
     t_mrg();
     t_thin();
     t_dev_session();
+#if CONFIG_RADEX_VARIANT_USB
     t_assess_choice();
+#endif
+    t_ble_days();
+    t_ble_assess();
     t_reset();
     printf("test_rs_behav: %d fail(s)\n", fails);
     return fails;

@@ -51,10 +51,16 @@ t trs "" test/host/test_rs_behav.c main/hist_merge.c main/hist_swap.c main/radex
 t tru "" test/host/test_rs_usb.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c -std=gnu99 -DCONFIG_RADEX_VARIANT_USB=1 -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Itest/host/stubs
 t tes "" test/host/test_e2_sync.c main/radex_archive.c main/hist_merge.c main/radex_ekosf.c main/radex_journal_parse.c
 t tex "" test/host/test_e2_xh.c main/hist_merge.c
+# rc15: storage findings 1-6 of the external audit - ring on a flash model, main/xlog.c whole (USB) on stubs
+t txo "" test/host/test_xlog_store.c -O2 -Wno-unused-function
+t txu "" test/host/test_xlog_usb.c main/hist_merge.c -O2 -std=gnu99 -DCONFIG_RADEX_VARIANT_USB=1 -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Itest/host/stubs
 # opt2 (review of opt1, P-3): handler bodies cut verbatim from main/web_server.c and main/radon_stats.c, httpd/NVS/heap stubs
 if sh test/host/ws_extract.sh . /tmp/wsx; then t two "" test/host/test_ws_out.c main/hist_merge.c -I/tmp/wsx -Wl,--wrap=fopen -Wl,--wrap=fclose; else f=$((f+1)); fi
 # rc13: USB history readers — cursor against the CSV path, same handler/assess/agg source compiled twice
 if sh test/host/xit_extract.sh . /tmp/xit; then t txit "" test/host/test_xh_it.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c -std=gnu99 -DCONFIG_RADEX_VARIANT_USB=1 -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Itest/host/stubs -I/tmp/xit; else f=$((f+1)); fi
+# rc15 (находки 7-12): расчёт, импорт, прореживание и выбор даты на фикстуре test_xh_it.c с отказом записи (rc15_fix.c) и заглушкой NVS (rc15_fixb.c)
+RC15F='-std=gnu99 -DCONFIG_RADEX_VARIANT_USB=1 -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Wno-error -Itest/host/stubs -I/tmp -I/tmp/xit'
+if sh test/host/xit_extract.sh . /tmp/xit; then sed 's/int xlog_append_rec(const uint8_t rec\[32\]) { (void)rec; return 0; }/static int calls, fail_at; int xlog_append_rec(const uint8_t rec[32]) { (void)rec; return ++calls==fail_at?-1:0; }/' test/host/test_xh_it.c > /tmp/rc15_fix.c; sed -n '/^static char t_ast_blob/,/^#define nvs_set_blob/p' test/host/test_rs_behav.c > /tmp/blob.inc; sed '/^#include "radon_stats.c"/i #include "blob.inc"' /tmp/rc15_fix.c > /tmp/rc15_fixb.c; RS='main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c'; t trc "" test/host/test_rc15_calc.c $RS $RC15F; t tru2 "" test/host/test_rc15_usb.c $RS $RC15F; t trcl "" test/host/test_rc15_clear.c $RS $RC15F; t tra "" test/host/test_rc15_all.c $RS $RC15F; t trmd "" test/host/test_rc15_median.c $RS $RC15F; if sh test/host/imp_extract.sh; then t trim "" test/host/test_rc15_impcode.c $RS $RC15F; else f=$((f+1)); fi; else f=$((f+1)); fi
 echo "C-TESTS: built=$n failed=$f"
 [ $n -gt 0 ] || { echo "FATAL: no C test binary was built (CRLF in the script? gcc missing?)"; exit 99; }
 exit $f
@@ -83,4 +89,7 @@ node "$here/test_page_poll.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LAS
 node "$here/test_chart_raf.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_page_storage.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_variant_ui.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_rc15_page.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_rc15_all.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_rc15_median.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 exit $f

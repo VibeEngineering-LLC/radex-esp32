@@ -189,6 +189,9 @@ int main(void) {
     CHECK(C_mktime == 0, "new assess called mktime");
     CHECK(C_sscanf == 0, "new assess called sscanf");
 
+    /* единое правило годной строки (rc15): USB-числа не берут NaN и отрицательные; прежняя файловая ветка (эталон) берёт — сравниваем на годных данных */
+    for (int64_t i = 0; i < N; i++) if (isnan(s_c.r[i].oa) || s_c.r[i].oa < 0) { s_c.r[i].oa = 55.5f; s_c.r[i].avg = 55.5f * 0.7f; }
+
     /* assess comparison */
     T_START = s_c.r[4000].ts;
     char tpath[64]; snprintf(tpath, sizeof tpath, "/data/test_%lld.csv", (long long)T_START);

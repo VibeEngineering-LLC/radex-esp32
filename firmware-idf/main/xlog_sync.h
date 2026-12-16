@@ -19,6 +19,7 @@ typedef struct {
     uint32_t oa_bits;
     uint32_t avg_bits;
     int64_t  off;       /* В2: поправка часов у записи якоря, ts - t2000 */
+    int      check;     /* rc15: точки после якоря могут уже лежать в журнале — сверить перед записью */
 } xsync_anchor_t;
 
 typedef struct {
@@ -69,6 +70,13 @@ static inline void xsync_anchor_from(xsync_anchor_t *a, const xlog_arch_t *r)
     a->off     = (int64_t)r->ts - (int64_t)r->t2000;
 }
 
+/* rc15: якорь при старте — последняя по порядку записи ARCH; после перевода часов она может быть старше других */
+#define XSYNC_ANCHOR_BOOT 1
+static inline void xsync_anchor_load(xsync_anchor_t *a, const xlog_arch_t *r)
+{
+    xsync_anchor_from(a, r);
+    a->check = 1;
+}
 /* does anchor match a raw archive point? */
 static inline bool xsync_anchor_eq(const xsync_anchor_t *a, const radex_arch_pt_t *p)
 {
@@ -192,6 +200,37 @@ static inline int xsync_read_n(const xsync_io_t *io, uint32_t want, xsync_res_t 
     res->read = got;
     return 0;
 }
+
+/* отметка точек, уже лежащих в журнале: pts[0..n-1].skip = 255; -3 — журнал не прочитан */
+static inline int xsync_mark_dups(const xsync_io_t *io, uint32_t n, xsync_res_t *res)
+{
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        io->keys[i].t2000   = io->pts[i].t;
+        io->keys[i].oa_bits = xsync_fbits(io->pts[i].oa);
+        io->keys[i].idx     = io->pts[i].idx;
+        io->keys[i].sess    = io->pts[i].sess;
+        io->keys[i].dup     = 0;
+        io->keys[i].pos     = i;
+    }
+    qsort(io->keys, n, sizeof(io->keys[0]), xsync_key_cmp);
+
+    struct xsync_dupctx ctx = { io->keys, n };
+    if (io->iter(io->u, xsync_dup_cb, &ctx) < 0)
+        return -3;
+
+    /* mark duplicates: годная копия в журнале — всегда; только негодная — если и сейчас запись негодная (В2) */
+    for (i = 0; i < n; i++) {
+        uint8_t sk = io->pts[io->keys[i].pos].skip;
+        if (io->keys[i].dup == 1 || (io->keys[i].dup == 2 && (sk == 1 || sk == 3))) {
+            io->pts[io->keys[i].pos].skip = 255;
+            res->dup++;
+        }
+    }
+    return 0;
+}
+
 /* ── main entry ────────────────────────────────────────────────────────── */
 
 static inline int xsync_run(const xsync_io_t *io, xsync_anchor_t *anc,
@@ -259,44 +298,30 @@ static inline int xsync_run(const xsync_io_t *io, xsync_anchor_t *anc,
     /* g+h. write to journal */
     if (!rescan) {
         /* skip pts[want-1] (already in journal); write want-2 … 0 */
+        /* rc15: якорь взят из журнала при старте или прошлая запись сорвалась — точки после якоря могли быть записаны раньше (пересверка после перевода часов
+           ставит якорь на новейшую точку, а последней в журнал ложится более старая): сверка с журналом, без чтения всего прибора */
+        if (anc->check && want > 1 && xsync_mark_dups(io, want - 1, res) != 0)
+            return -3;
         for (i = want - 1; i > 0; i--) {
             uint32_t idx = i - 1;                       /* want-2 … 0 (pts[want-1] — якорь, уже в журнале) */
+            if (io->pts[idx].skip == 255)
+                continue;
             uint16_t g = (uint16_t)((last_gidx + XSYNC_RING - idx % XSYNC_RING) % XSYNC_RING);
             xsync_arch_from_pt(&a, &io->pts[idx], g, offset);
             xlog_arch_pack(rec, &a);
-            if (io->append(io->u, rec) != 0)
+            if (io->append(io->u, rec) != 0) {
+                /* rc15: исход записи неизвестен — следующая синхронизация сверит с журналом */
+                anc->check = 1;
                 return -4;
+            }
             res->written++;
             xsync_anchor_from(anc, &a);
         }
     } else {
         /* full rescan with duplicate suppression */
         res->rescan = 1;
-        struct xsync_dupctx ctx;
-        ctx.keys = io->keys;
-        ctx.n    = want;
-
-        for (i = 0; i < want; i++) {
-            io->keys[i].t2000   = io->pts[i].t;
-            io->keys[i].oa_bits = xsync_fbits(io->pts[i].oa);
-            io->keys[i].idx     = io->pts[i].idx;
-            io->keys[i].sess    = io->pts[i].sess;
-            io->keys[i].dup     = 0;
-            io->keys[i].pos     = i;
-        }
-        qsort(io->keys, want, sizeof(io->keys[0]), xsync_key_cmp);
-
-        if (io->iter(io->u, xsync_dup_cb, &ctx) < 0)
+        if (xsync_mark_dups(io, want, res) != 0)
             return -3;
-
-        /* mark duplicates: годная копия в журнале — всегда; только негодная — если и сейчас запись негодная (В2) */
-        for (i = 0; i < want; i++) {
-            uint8_t sk = io->pts[io->keys[i].pos].skip;
-            if (io->keys[i].dup == 1 || (io->keys[i].dup == 2 && (sk == 1 || sk == 3))) {
-                io->pts[io->keys[i].pos].skip = 255;
-                res->dup++;
-            }
-        }
 
         /* write want-1 … 0, skipping dups */
         for (i = want; i > 0; i--) {
@@ -306,16 +331,21 @@ static inline int xsync_run(const xsync_io_t *io, xsync_anchor_t *anc,
             uint16_t g = (uint16_t)((last_gidx + XSYNC_RING - idx % XSYNC_RING) % XSYNC_RING);
             xsync_arch_from_pt(&a, &io->pts[idx], g, offset);
             xlog_arch_pack(rec, &a);
-            if (io->append(io->u, rec) != 0)
+            if (io->append(io->u, rec) != 0) {
+                anc->check = 1;
                 return -4;
+            }
             res->written++;
             xsync_anchor_from(anc, &a);
         }
+    }
 
-        /* i. anchor = newest record even if it was a dup */
+    /* i. anchor = newest record even if it was a dup */
+    if (rescan || anc->check) {
         xsync_arch_from_pt(&a, &io->pts[0], last_gidx, offset);
         xsync_anchor_from(anc, &a);
     }
+    anc->check = 0;
 
     return 0;
 }

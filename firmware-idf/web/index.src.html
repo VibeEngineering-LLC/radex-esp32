@@ -1953,7 +1953,7 @@
     const r = await fetch(`/api/history/range?${p}`, { cache: 'no-store' });
     const data = await r.json();
     if (seq !== loadHistoryRange.seq) return; // устаревший запрос
-    history = { points: historyPointsSince(data.points, from), total: data.total, from };
+    history = { points: historyPointsSince(data.points, from), total: data.total, mean: data.mean, full: historyFullStats(data), from };
   } catch (e) {
     console.error('loadHistoryRange', e);
     if (seq !== loadHistoryRange.seq) return;
@@ -1976,7 +1976,7 @@ function updateChartNote() {
     if (mainHistoryLabel === 'вся история платы') prefix = 'вся история платы · ';
     else if (mainHistoryLabel === 'сеанс прибора') prefix = 'с начала сеанса прибора · ';
     else if (mainHistoryLabel === 'своя дата') prefix = 'с ' + new Date(history.from * 1000).toLocaleDateString('ru-RU') + ' · ';
-    const cnt = history.total > 0 ? history.total : historyMeasurements(pts);
+    const cnt = history.full ? history.full.w : '—';   /* число измерений тех же годных строк, что и все числа окна */
     note.textContent = prefix + 'Количество измерений: ' + cnt + medianStepNote(pts) + testSpanNote(pts);
   }
   renderResultsTable();
@@ -2019,7 +2019,7 @@ function measStepSec(pts, total) {
 }
 // строка для подписи графика
 function medianStepNote(pts) {
-  const s = measStepSec(pts, history ? history.total : 0);
+  const s = historyStepSec(history && history.full, 'med');
   return s > 0 ? ' · Интервал между измерениями: ' + formatStepShort(s) : '';
 }
 /* среднегодовой диапазон из ответа платы. crit1 = C·[1 + √(U_V² + U_И²)]
@@ -2031,19 +2031,21 @@ function resultsTableData() {
   const a = stats && stats.assess || {};
   const pts = history && history.points || [];
   const st = stats && stats.test ? stats.test.start : 0;
-  const last = pts.length ? pts[pts.length - 1].t : 0;
+  const hf = history && history.full;   /* все числа таблицы — по всем строкам окна, не по точкам линии */
+  const last = hf ? hf.last : 0;
   const span = st > 0 && last > st ? last - st : 0;
   const rg = annualRange(a);
   const total = history && history.total || 0;
 
   const txt = id => (document.getElementById(id) || {}).textContent || '—';
   const r = x => (x === null || x === undefined || !isFinite(x)) ? '—' : String(Math.round(x));
-  const cnt = total > 0 ? String(total) : String(historyMeasurements(pts));
+  const cnt = hf ? String(hf.w) : '—';
   const colPts = k => pts.filter(p => typeof p[k] === 'number' && isFinite(p[k]));
-  const colCount = k => colPts(k).length === pts.length ? cnt : String(historyMeasurements(colPts(k)));
+  const colW = k => hf ? (k === 'c' ? hf.wc : hf.wh) : null;
+  const colCount = k => { const v = colW(k); return (v === null || v === undefined) ? '—' : String(v); };
   const fs = x => x > 0 ? formatStepShort(x) : '—';
-  const step = measStepSec(pts, total);
-  const colStep = k => { const m = medianStepSec(colPts(k)); return fs(total > pts.length ? m * pts.length / total : m); };
+  const step = historyStepSec(hf, 'med');
+  const colStep = k => fs(historyStepSec(hf, k === 'c' ? 'medc' : 'medh'));
 
   const dev = a.choice === 'own' ? 0 : deviceSessionOf(stats);
   const startLabel = stats && stats.test && stats.test.source === 'device' && a.choice !== 'own' ? 'Данные с' : 'Начало теста';
@@ -2083,7 +2085,7 @@ function annualRange(a) {
 function testSpanNote(pts) {
   const st = (typeof stats === 'object' && stats && stats.test) ? stats.test.start : 0;
   if (!(st > 0) || !pts.length) return '';
-  const last = pts[pts.length - 1].t;
+  const last = (history && history.full) ? history.full.last : 0;   /* последняя метка окна — по всем строкам */
   if (!(last > st)) return '';
   return ' · Продолжительность теста: ' + formatTestDuration(last - st);   /* */
 }
@@ -2604,7 +2606,8 @@ function multiPeriodCount(list, range, locked) {
           const d = await r.json();
           if (s.cntAsked !== key || !(d.total >= 0)) return; // устаревший ответ
           s.cntKey = key;
-          s.cntN = d.total;
+          s.cntN = historyFullStats(d) ? historyFullStats(d).w : d.total;
+          s.cntFull = historyFullStats(d);   /* числа окна — по всем строкам, отдаёт плата */
           multiRedraw();
         } catch (e) {}
       }, 400);
@@ -2613,6 +2616,24 @@ function multiPeriodCount(list, range, locked) {
     n += s.cntN;
   }
   return n;
+}
+/* статистика показанного окна по ВСЕМ строкам: ряд с платы — её числа (весь ряд в окне — s.full, часть окна — ответ на
+   запрос окна, s.cntFull); ряд из файла не прорежен — точный расчёт по его точкам. Чего нет — null: число не показываем. */
+function multiPeriodFull(list, range, locked) {
+  const parts = [];
+  for (const s of list) {
+    const pts = s.points;
+    if (!pts || !pts.length) continue;
+    const inside = (!range || !locked) ? pts : pts.filter(p => p.t >= range.min && p.t <= range.max);
+    if (!inside.length) continue;
+    if (!(s.total > 0)) { parts.push(historyStatsOfPoints(inside)); continue; }
+    if (inside.length === pts.length) { parts.push(s.full || null); continue; }
+    const from = Math.max(Math.floor(range.min), s.from || 0);
+    let to = Math.ceil(range.max);
+    if (s.to > 0) to = Math.min(to, s.to);
+    parts.push(s.cntKey === from + ':' + to ? (s.cntFull || null) : null);
+  }
+  return historyStatCombine(parts);
 }
 function drawMeanPlaque(ctx, mean, absError, relErr, count, geom, color, opts) {
   opts = opts || {};
@@ -2731,19 +2752,15 @@ function drawMeanLine(ctx, points, geom, colors, opts) {
      отдаёт — тогда вес 1, то есть прежнее поведение. */
   /* расчёт вынесен в чистые функции, тестируемые в node */
   const wOf = historyWeight;
-  const wsum = historyMeasurements(validPoints);
-  const mean = historyWeightedMean(validPoints);
+  const full = opts && opts.full;   /* число — по ВСЕМ строкам окна (статистика платы); нет её (старая прошивка) — не показываем */
+  if (!full) { showMeanCard(null, null, null); return; }
+  const mean = full.mean;
 
   // Статистическая погрешность: стандартное отклонение выборки, делённое на корень из n,
   // затем нормированное на среднее значение
   let u_stat = 0;
-  const nRows = validPoints.length;
-  if (nRows > 1 && wsum > 0) {
-    let sumSq = 0;
-    for (const point of validPoints) {
-      const diff = point.r - mean;
-      sumSq += diff * diff * wOf(point);
-    }
+  if (full.rows > 1 && full.w > 0) {
+    const sumSq = full.ssq;
     /* Степеней свободы здесь СТОЛЬКО, СКОЛЬКО СТРОК, а не сколько
        измерений: рассеяние наблюдается между строками, внутригрупповой разброс
        уплотнение уничтожило безвозвратно (исходных строк после свёртки нет).
@@ -2762,7 +2779,7 @@ function drawMeanLine(ctx, points, geom, colors, opts) {
        разброс. Показать «разброс измерений за сутки» по уплотнённому файлу
        нельзя ничем — эти данные стёрты; здесь считается только погрешность
        СРЕДНЕГО, и только она и показывается. */
-    u_stat = Math.sqrt(sumSq / ((nRows - 1) * wsum)) / mean;
+    u_stat = Math.sqrt(sumSq / ((full.rows - 1) * full.w)) / mean;
   }
 
   /* Погрешность ДАННЫХ — паспортная погрешность прибора (по умолчанию 20 %).
@@ -3334,6 +3351,7 @@ function multiRedraw() {
     let meanBadgeBox = null;   // заполняется ниже, читается multiDrawOverlays
     if (overlayPts.length) {
       const uInst = (parseFloat((document.getElementById('device-uncertainty') || {}).value) || 20) / 100;
+      const wf = multiPeriodFull(visibleSeries, visibleRange, viewLocked);   /* числа окна — по всем строкам (плата), не по точкам линии */
       const norm = (stats && stats.assess && stats.assess.c_rl) ? stats.assess.c_rl : 0;
       const C = chartColors();
       const radonRange = metricRanges['radon'] || valueRange;
@@ -3402,7 +3420,7 @@ function multiRedraw() {
           const useMethod = assessViewData && assessViewData.verdict !== 'too_short'
                             && isFinite(assessViewData.c) && assessViewData.c > 0
                             && isFinite(assessViewData.uv) && assessViewData.uv >= 0;
-          const plaqueVal = useMethod ? assessViewData.c : mv;
+          const plaqueVal = useMethod ? assessViewData.c : (wf ? wf.mean : null);   /* без данных платы числа нет */
           /* пока UV(t) нет — вместо числа говорим, с какой
              длительности он появится. Порог берём из таблиц платы: нормальная
              вентиляция — с 4 суток, ограниченная — с 2. */
@@ -3411,7 +3429,7 @@ function multiRedraw() {
             : (minD ? `интервал по методике — с ${minD} сут теста`
                     : 'интервал по методике пока недоступен');
           const nPeriod = multiPeriodCount(visibleSeries, visibleRange, viewLocked);
-          meanBadgeBox = drawMeanPlaque(multiCtx, plaqueVal,
+          meanBadgeBox = plaqueVal === null ? null : drawMeanPlaque(multiCtx, plaqueVal,
             (relTot === null ? null : plaqueVal * relTot), relTot, nPeriod,
             { width, rightMargin: PADR, topMargin: PADT }, C.mean,
             { avoidBox: fsBtnBox, note: note, showCount: nPeriod !== null,
@@ -3442,7 +3460,7 @@ function multiRedraw() {
          minTime: minTime, maxTime: maxTime,
          scale: plotH / (radonRange[1] - radonRange[0] || 1)},
         {limit: C.limit, mean: C.mean, band: C.line, axis: C.axis},
-        {normative: norm, uInst: uInst, avoidBox: meanBadgeBox, confBand: confBandMulti});
+        {normative: norm, uInst: uInst, avoidBox: meanBadgeBox, confBand: confBandMulti, winFull: wf});
     }
   }
 
@@ -3714,7 +3732,7 @@ function multiBind() {
         c: (p.c !== null && p.c !== undefined && isFinite(p.c)) ? p.c : null,
         h: (p.h !== null && p.h !== undefined && isFinite(p.h)) ? p.h : null
       }));
-      multiPutSeries({ name: name, points: pts, visible: true, error: pts.length ? '' : 'за этот интервал записей нет', total: data.total, from: from, to: to });
+      multiPutSeries({ name: name, points: pts, visible: true, error: pts.length ? '' : 'за этот интервал записей нет', total: data.total, mean: data.mean, full: historyFullStats(data), from: from, to: to });
     } catch (error) {
       if (all[name] !== seq) return; // устаревший сбой, игнорируем
       multiPutSeries({ name: name, points: [], visible: true, error: 'не удалось получить: ' + error.message });
@@ -4088,22 +4106,14 @@ function multiDrawOverlays(ctx, points, geom, colors, opts) {
 
   if (validPoints.length === 0) return;
 
-  let sum = 0;
-  for (const p of validPoints) sum += p.r;
-  const meanPts = sum / validPoints.length;
-
-  // Статистическая погрешность: стандартное отклонение по (n - 1)
-  let s = 0;
-  for (const p of validPoints) {
-    s += Math.pow(p.r - meanPts, 2);
-  }
-  const uStat = validPoints.length > 1 ? (Math.sqrt(s / (validPoints.length - 1)) / Math.sqrt(validPoints.length)) / meanPts : 0;
+  const uStat = historyStatErr(opts.winFull);   /* статистическая погрешность — по всем строкам окна */
 
   /* Центр линии — величина ПЛАТЫ за показанный период (по всем записям файла), а не среднее по прореженным и сглаженным
    точкам. Это обеспечивает совпадение позиции линии с числом в плашке и в заключении. */
   const mean = (assessViewData && assessViewData.verdict !== 'too_short'
                 && isFinite(assessViewData.c) && assessViewData.c > 0)
-    ? assessViewData.c : meanPts;
+    ? assessViewData.c : (opts.winFull ? opts.winFull.mean : null);   /* по всем строкам окна; нет данных платы — линию не рисуем */
+  if (mean === null) return;
 
   /* полоса вокруг среднего — доверительный интервал ПО МЕТОДИКЕ,
      √(UV(t)² + U_И²) от платы, та же величина, что в заключении под графиком и
@@ -4680,7 +4690,7 @@ function drawChart() {
       /* Горизонтальная линия средней отображается цветом --data-mean-line. Фиолетовым остаётся только сходящаяся верхняя
          граница доверительного интервала. */
       {mean: getComputedStyle(document.documentElement).getPropertyValue('--data-mean-line').trim() || '#22D3EE', band: meanAltColor},
-      { avoidBox: normBox, skipBadge: isMobileWidth, deferBadge: true });
+      { avoidBox: normBox, skipBadge: isMobileWidth, deferBadge: true, full: history.full });
   }
 
 
@@ -5063,6 +5073,8 @@ function astartParseDate(v, nowSec) {
 function astartViewFrom(a, src, label) {
   // пользовательский замер или не-сессия — берём как есть
   if (src.seriesName !== 'текущая сессия' || label === 'текущий замер') return src.fromMin || 0;
+  // BLE: плата не отдаёт choice — даты начала не спрашиваем, окно берётся как есть
+  if (a && a.choice === undefined) return src.fromMin || 0;
   // начало не выбрано — оценки нет
   if (!a || !(a.choice_from > 0)) return -1;
   return Math.max(src.fromMin || 0, a.choice_from);
@@ -5272,6 +5284,8 @@ async function assessFromView() {
   const out = document.getElementById('assess-arch-out');
   if (!out) return;
 
+  let key = '';
+
   try {
     const src = assessViewSource();
     if (!src) {
@@ -5287,14 +5301,14 @@ async function assessFromView() {
       out.textContent = 'оценка по методу появится после выбора даты начала (вкладка с показаниями)';
       return;
     }
-    if (!visibleRange) return;
+    if (!visibleRange) { assessViewKey = ''; assessViewData = null; return; }   /* окна нет — старый ответ не рисуем */
 
     const from = Math.max(Math.floor(visibleRange.min), astartMin);   /* не раньше выбранного начала оценки */
     const to = Math.ceil(visibleRange.max);
 
-    if (!isFinite(from) || !isFinite(to) || to <= from) return;
+    if (!isFinite(from) || !isFinite(to) || to <= from) { assessViewKey = ''; assessViewData = null; return; }   /* негодное окно: ключ и данные сбрасываем, ответ прежнего окна не рисуем */
 
-    const key = src.start + ':' + from + ':' + to;
+    key = src.start + ':' + from + ':' + to;
     if (key === assessViewKey) return;
     assessViewKey = key;
 
@@ -5304,9 +5318,11 @@ async function assessFromView() {
     p.append('to', to);
 
     const r = await fetch('/api/assess?' + p, { cache: 'no-store' });
+    if (assessViewKey !== key) return;
     if (!r.ok) throw new Error('плата ответила ' + r.status);
 
     const data = await r.json();
+    if (assessViewKey !== key) return;
     renderArchAssess(data, src.name + ' · период, показанный на графике');
 
     /* числа методики пришли — график перерисовывается, чтобы полоса
@@ -5320,12 +5336,213 @@ async function assessFromView() {
       multiRedraw();
     }
   } catch (e) {
+    if (key && assessViewKey !== key) return;
     assessViewKey = '';
     console.error(e);
     out.textContent = 'не удалось получить заключение: ' + e.message;
   }
 }
+/* среднее по всем строкам интервала приходит от платы (поле mean ответа /api/history/range); точки прореженного ряда его не заменяют */
+// Проверка полной статистики из заголовка history/range.
+function historyFullStats(data) {
+  if (!data) return null;
 
+  const numbers = [
+    data.vn,
+    data.ww,
+    data.mean,
+    data.ssq,
+    data.vmin,
+    data.vmax,
+    data.tfirst,
+    data.tlast
+  ];
+
+  for (let i = 0; i < numbers.length; i++) {
+    const value = numbers[i];
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  }
+
+  if (!(data.ww > 0)) return null;
+
+  const wc = (typeof data.wc === 'number' && Number.isFinite(data.wc))
+    ? data.wc
+    : null;
+  const wh = (typeof data.wh === 'number' && Number.isFinite(data.wh))
+    ? data.wh
+    : null;
+
+  return {
+    rows: data.vn,
+    w: data.ww,
+    mean: data.mean,
+    ssq: data.ssq,
+    min: data.vmin,
+    max: data.vmax,
+    first: data.tfirst,
+    last: data.tlast,
+    wc,
+    wh,
+    med: data.med > 0 ? data.med : 0,   /* медиана шага по всем строкам окна, с: радон / температура / влажность */
+    medc: data.medc > 0 ? data.medc : 0,
+    medh: data.medh > 0 ? data.medh : 0
+  };
+}
+
+// Относительная статистическая погрешность среднего.
+function historyStatErr(full) {
+  if (!full || !(full.rows > 1) || !(full.w > 0)) return 0;
+
+  return Math.sqrt(full.ssq / ((full.rows - 1) * full.w)) / full.mean;
+}
+
+// Шаг между соседними точками по времени.
+function historyStepSec(full, key) {   /* медиана шага по всем строкам окна: считает плата */
+  return full && full[key] > 0 ? full[key] : 0;
+}
+
+// Точная статистика по исходным точкам ряда.
+function historyStatsOfPoints(points) {
+  if (!Array.isArray(points)) return null;
+
+  let rows = 0;
+  let wAcc = 0;
+  let mean = 0;
+  let ssq = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  let first = Infinity;
+  let last = -Infinity;
+
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (!p || typeof p.r !== 'number' || !Number.isFinite(p.r)) continue;
+
+    const r = p.r;
+    const wi = historyWeight(p);
+
+    wAcc += wi;
+    const d = r - mean;
+    mean += d * wi / wAcc;
+    ssq += wi * d * (r - mean);
+
+    if (r < min) min = r;
+    if (r > max) max = r;
+
+    const t = p.t;
+    if (t < first) first = t;
+    if (t > last) last = t;
+
+    rows++;
+  }
+
+  if (rows === 0) return null;
+
+  return {
+    rows,
+    w: wAcc,
+    mean,
+    ssq,
+    min,
+    max,
+    first,
+    last,
+    wc: null,
+    wh: null
+  };
+}
+
+// Объединение статистик нескольких рядов.
+function historyStatCombine(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+
+  let rows = 0;
+  let w = 0;
+  let weightedMeanSum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  let first = Infinity;
+  let last = -Infinity;
+
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (s == null) return null;
+
+    rows += s.rows;
+    w += s.w;
+    weightedMeanSum += s.mean * s.w;
+
+    if (s.min < min) min = s.min;
+    if (s.max > max) max = s.max;
+    if (s.first < first) first = s.first;
+    if (s.last > last) last = s.last;
+  }
+
+  const mean = weightedMeanSum / w;
+  let ssq = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    const diff = s.mean - mean;
+    ssq += s.ssq + s.w * diff * diff;
+  }
+
+  return {
+    rows,
+    w,
+    mean,
+    ssq,
+    min,
+    max,
+    first,
+    last,
+    wc: null,
+    wh: null
+  };
+}
+
+// Среднее берётся только из полной статистики, по точкам не считается.
+function historyMeanOf(points, fullMean) {
+  if (typeof fullMean === 'number' && Number.isFinite(fullMean)) {
+    return fullMean;
+  }
+  return null;
+}
+/* понятный текст итога импорта замера для человека */
+function importResultText(data) {
+  const rows = Number(data && data.rows);
+  const start = Number(data && data.start);
+  if (isFinite(rows) && rows === 0 && data && data.ok === false) {   /* принято 0 строк — называем причину и число отклонённых */
+    const rj = Number(data.rejected_w);
+    let z = 'ни одной строки не принято';
+    if (data.partial === true) z += ': запись на плату оборвалась на первой из ' + Number(data.expected) + ' строк';
+    if (rj > 0) z += '; не принято строк (вес больше 1 или бесконечное значение): ' + rj;
+    if (!(rj > 0) && data.partial !== true) z += ': в файле нет годных строк с датой, либо хранилище платы занято — повторите';
+    return z;
+  }
+  if (!isFinite(rows) || !isFinite(start) || start <= 0) {
+    return 'плата приняла файл, но ответила неожиданно — проверьте список «Предыдущие тесты»';
+  }
+
+  const when = new Date(start * 1000).toLocaleString('ru-RU');
+  let text;
+
+  if (data.partial === true) {
+    text = 'импорт прерван, принята только часть: ' + rows + ' из ' + Number(data.expected) + ' строк; замер от ' + when + '. Остальные строки не записаны — повторите импорт того же файла.';
+  } else {
+    text = 'импортировано строк: ' + rows + '; замер от ' + when;
+  }
+
+  if (typeof data.label === 'string' && data.label.length > 0) {
+    text += ' · имя «' + data.label + '»';
+  }
+
+  if (Number(data.rejected_w) > 0) {
+    text += ' · не принято строк (вес больше 1 или бесконечное значение): ' + Number(data.rejected_w) + '. Эта версия платы хранит каждую строку как одно измерение.';
+  }
+
+  return text;
+}
 function assessFromViewSoon() {
   clearTimeout(assessViewTimer);
   assessViewTimer = setTimeout(assessFromView, 400);
@@ -5628,17 +5845,7 @@ function bindTestImport() {
          не глядя нельзя — на экране уже выходило «импортировано строк:
          undefined; замер от Invalid Date». Отсутствующее поле означает, что
          ответ не тот, и человеку надо сказать это, а не показывать пустоту. */
-      const rows = Number(data && data.rows);
-      const start = Number(data && data.start);
-      if (!isFinite(rows) || !isFinite(start) || start <= 0) {
-        note.textContent = 'плата приняла файл, но ответила неожиданно — проверьте список «Предыдущие тесты»';
-        return;
-      }
-      let msg = `импортировано строк: ${rows}; замер от ${new Date(start * 1000).toLocaleString('ru-RU')}`;
-      if (data.label) {
-        msg += ` · имя «${data.label}»`;
-      }
-      note.textContent = msg;
+      note.textContent = importResultText(data);
 
       if (typeof multiLoadTestsList === 'function') {
         await multiLoadTestsList();
@@ -5661,29 +5868,15 @@ function bindTestImport() {
    иначе у одного файла завелось бы два ряда. */
 let testsCache = [];
 
-function seriesSummary(points) {
-  if (!points || points.length === 0) return null;
-  const validPoints = points.filter(p => typeof p.r === 'number' && !isNaN(p.r));
-  if (validPoints.length === 0) return null;
-
-  const rValues = validPoints.map(p => p.r);
-  const n = rValues.length;
-  const mean = rValues.reduce((a, b) => a + b, 0) / n;
+/* итог по ряду — по ВСЕМ строкам окна (full — статистика платы либо точный расчёт по файлу); нет её — null */
+function seriesSummary(points, full) {
+  if (!full) return null;
+  const mean = full.mean;
   const uInst = parseFloat(document.getElementById('device-uncertainty')?.value || '20') / 100;
-  let uStat = 0;
-  if (n > 1 && mean > 0) {
-    const variance = rValues.reduce((acc, val) => acc + Math.pow(val - mean, 2), 0) / (n - 1);
-    const stdDev = Math.sqrt(variance);
-    uStat = (stdDev / Math.sqrt(n)) / mean;
-  }
+  const uStat = mean > 0 ? historyStatErr(full) : 0;
   const err = mean * Math.sqrt(uStat * uStat + uInst * uInst);
-
-  const first = Math.min(...points.map(p => p.t));
-  const last = Math.max(...points.map(p => p.t));
-
-  return { n, mean, err, first, last };
+  return { n: full.rows, cnt: full.w, mean, err, first: full.first, last: full.last };
 }
-
 function testsPanelRows() {
   const rows = [];
   /* Относится к текущему идущему измерению, а не к файлу на флеше. Это единственная строка без кнопки удаления;
@@ -5770,16 +5963,16 @@ function renderTestsPanel() {
       if (s.error) {
         statHtml = `<div class="tp-stat" style="color:var(--err)">${s.error}</div>`;
       } else if (s.visible && s.points.length) {
-        const summary = seriesSummary(s.points);
+        const summary = seriesSummary(s.points, s.full);
         if (summary) {
           /* «±» из перечня убрано. Здесь оно считалось статистически
              (ошибка среднего плюс инструментальная из поля страницы) и было
              ЧЕТВЁРТЫМ числом «±» на экране — при 320 ± 96 в плашке, полосе и
              заключении перечень показывал 320 ± 64. Среднее по нарисованным
              точкам остаётся: оно про ряд на графике, а не про заключение. */
-          statHtml = `<div class="tp-stat">${Math.round(summary.mean)} Бк/м³<br>${summary.n} точек на графике</div>`;
+          statHtml = `<div class="tp-stat">${Math.round(summary.mean)} Бк/м³<br>${summary.cnt} измерений</div>`;
         } else {
-          statHtml = `<div class="tp-stat">скрыт</div>`;
+          statHtml = `<div class="tp-stat">числа недоступны: нужна прошивка с полной статистикой окна</div>`;
         }
       } else if (s.visible) {
         statHtml = `<div class="tp-stat">не загружен</div>`;
@@ -5831,7 +6024,7 @@ async function testsPanelToggle(row, checked) {
         await window.multiAddRunSeries(row.seriesName, row.from);
       } else {
         const pts = await multiFetchTestPoints(row.start);
-        multiPutSeries({ name: row.seriesName, points: pts, visible: true, error: pts.length ? '' : 'за этот замер записей нет' });
+        multiPutSeries({ name: row.seriesName, points: pts, visible: true, error: pts.length ? '' : 'за этот замер записей нет', full: historyStatsOfPoints(pts) });
       }
     } else if (idx >= 0) {
       series[idx].visible = checked;

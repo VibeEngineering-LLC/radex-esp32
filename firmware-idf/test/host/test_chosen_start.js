@@ -5,7 +5,7 @@ function grab(name) { let i = src.indexOf('function ' + name + '('); let k = src
 let fails = 0;
 function check(c, m) { console.log((c ? 'ok    ' : 'RED   ') + m); if (!c) fails++; }
 
-const names = ['historyWeight','historyMeasurements','medianStepSec','measStepSec','formatStepShort','deviceSessionOf','mainStartOf','resultsTableData'];
+const names = ['historyWeight','historyMeasurements','medianStepSec','measStepSec','formatStepShort','deviceSessionOf','mainStartOf','historyStepSec','resultsTableData'];
 const mk = new Function('stats','history','document','annualRange','formatTestDuration','pageMeanValue', names.map(grab).join('\n') + '\nreturn {mainStartOf, measStepSec, formatStepShort, rows: resultsTableData};');
 
 const OWN = 1792098000, DEV = 1790165820, FIRST = 1792098290;
@@ -14,7 +14,7 @@ const stSess = {assess:{choice:'session',choice_from:DEV}, test:{start:FIRST, so
 const stNone = {assess:{choice:'none',verdict:'unset'}, test:{start:FIRST, source:'device', dev_start:DEV}};
 
 const points = Array.from({length:300},(_,i)=>({t:FIRST+i*17400,r:80,c:25,h:40}));
-const history = {points, total:8700};
+const history = {points, total:8700, full:{w:8700, wc:8700, wh:8700, med:600, medc:600, medh:600, first:FIRST, last:FIRST+299*17400}};
 
 function mkWith(st){ return mk(st, history, {getElementById:()=>({textContent:'1'})}, ()=>null, s=>String(s), null); }
 

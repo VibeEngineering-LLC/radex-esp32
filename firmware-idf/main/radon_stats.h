@@ -183,6 +183,8 @@ typedef struct {
     int64_t  dev;                 /* часы прибора, секунды Unix; 0 — неизвестны */
     char     src[HIST_TAG_MAX];   /* источник метки ts (tsrc, hist_merge.h); "" — неизвестен */
 } radon_row_t;
+/* годная строка для всех чисел (range, stats, assess): конечное значение, не меньше 0, вес больше 0 */
+static inline bool radon_row_valid(float radon, uint32_t w) { return radon == radon && radon >= 0.0f && radon <= 3.4e38f && w > 0; }
 
 /* Разбор одной строки файла истории. false — строка не данные (заголовок, мусор, обрыв записи).
    Незаполненные поля получают NAN, вес — 1. */
@@ -195,6 +197,9 @@ bool radon_stats_import_begin(void);
 bool radon_stats_import_line(const char *line);
 int  radon_stats_import_commit(void);   /* принято строк данных, -1 — ошибка */
 void radon_stats_import_abort(void);
+uint32_t radon_stats_import_rejected(void);        /* отклонено строк с весом больше 1 (USB) или с бесконечным значением (последний импорт) */
+uint32_t radon_stats_import_staged(void);   /* строк данных в текущем импорте, до commit */
+bool radon_stats_import_partial(uint32_t *want);   /* последний импорт записан не целиком; want — сколько строк планировалось */
 
 /* Результат записывается отдельным файлом /data/test_<первая метка>.csv, общая история не изменяется. Возвращает
    начало импортированного замера (0 — неудача); rows_out (можно NULL) — количество принятых строк. */

@@ -21,6 +21,7 @@ static int64_t F_DEL_START, F_CLOSE_START, F_CLOSE_END;
 static int     F_DEL_N, F_CLOSE_N, F_UPSERT_N;
 
 bool xh_ready(void) { return true; }
+bool xh_imp_partial(uint32_t *want) { if (want) *want = 0; return false; }   /* rc15: частичного импорта в заглушке нет */
 
 uint32_t xh_rows(void) { return 7; }
 
@@ -38,6 +39,7 @@ bool xh_it_next(void *it, radon_row_t *out) { (void)it; (void)out; return false;
 bool xh_imp_begin(void) { return false; }
 
 bool xh_imp_active(void) { return false; }
+uint32_t xh_imp_staged(void) { return 0; }
 
 bool xh_imp_add(int64_t ts, float radon, float avg, float temp, float hum)
 { (void)ts; (void)radon; (void)avg; (void)temp; (void)hum; return false; }

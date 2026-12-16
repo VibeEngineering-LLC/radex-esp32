@@ -257,6 +257,195 @@ static void test_open_policy(void) {
     }
 }
 
+#ifndef XSYNC_ANCHOR_BOOT
+static void xsync_anchor_load(xsync_anchor_t *a, const xlog_arch_t *r) {
+    xsync_anchor_from(a, r);
+}
+#endif
+
+static void reboot(xsync_anchor_t *a) {
+    memset(a, 0, sizeof *a);
+    for (uint32_t i = 0; i < jn; i++) {
+        xlog_arch_t z;
+        if (xlog_arch_unpack(J[i], &z))
+            xsync_anchor_load(a, &z);
+    }
+}
+
+static uint32_t dups(void) {
+    uint32_t d = 0;
+    for (uint32_t i = 0; i < jn; i++) {
+        xlog_arch_t a;
+        if (!xlog_arch_unpack(J[i], &a))
+            continue;
+        for (uint32_t j = 0; j < i; j++) {
+            xlog_arch_t b;
+            if (!xlog_arch_unpack(J[j], &b))
+                continue;
+            if (a.t2000 == b.t2000 &&
+                a.idx == b.idx &&
+                a.sess == b.sess &&
+                (((a.flags & XLOG_A_BAD) != 0) ==
+                 ((b.flags & XLOG_A_BAD) != 0))) {
+                d++;
+                break;
+            }
+        }
+    }
+    return d;
+}
+
+static void start(xsync_anchor_t *a) {
+    jn = 0;
+    dev_reset();
+    dclk = 818000000u;
+    off = 946684800LL;
+    partial = 0;
+    memset(a, 0, sizeof *a);
+}
+
+static void test_reboot_no_dup(void) {
+    xsync_anchor_t a;
+    xsync_res_t r;
+    start(&a);
+
+    dev_add(10);
+    do_sync(&a, &r);
+    dev_add(5);
+    dclk -= 2592000u;
+    off += 2592000;
+    dev_add(3);
+    do_sync(&a, &r);
+    dclk += 2592000u;
+    off -= 2592000;
+    do_sync(&a, &r);
+
+    uint32_t n = jn;
+    do_sync(&a, &r);
+    CHECK(jn == n, "reboot: repeat sync without new data adds nothing");
+
+    reboot(&a);
+    do_sync(&a, &r);
+    CHECK(jn == n, "reboot: after clock correction and reboot nothing is added");
+    CHECK(dups() == 0, "reboot: no duplicate records");
+
+    reboot(&a);
+    do_sync(&a, &r);
+    CHECK(jn == n, "reboot: second reboot adds nothing");
+
+    dev_add(2);
+    do_sync(&a, &r);
+    CHECK(jn == n + 2u && r.written == 2u,
+          "reboot: two new measurements are added once");
+}
+
+static int af_at = -1;
+static int af_store;
+
+static int cb_append_f(void *u, const uint8_t rec[32]) {
+    if (af_at == 0) {
+        af_at = -1;
+        if (af_store)
+            cb_append(u, rec);
+        return -1;
+    }
+    if (af_at > 0)
+        af_at--;
+    return cb_append(u, rec);
+}
+
+static int do_sync_f(xsync_anchor_t *anchor, xsync_res_t *res) {
+    static radex_arch_pt_t pts[XSYNC_RING];
+    static xsync_key_t keys[XSYNC_RING];
+    xsync_io_t io;
+    memset(&io, 0, sizeof(io));
+    io.header = cb_header;
+    io.read   = cb_read;
+    io.append = cb_append_f;
+    io.iter   = cb_iter;
+    io.u      = NULL;
+    io.pts    = pts;
+    io.keys   = keys;
+    io.poll_s = 600;
+    int64_t now = off + (int64_t)dclk + 60;
+    return xsync_run(&io, anchor, now, res);
+}
+
+static void test_append_fail(void) {
+    xsync_anchor_t a;
+    xsync_res_t r;
+    int bad = 0;
+
+    for (int store = 0; store <= 1; store++) {
+        for (int at = 0; at <= 6; at++) {
+            start(&a);
+            dev_add(10);
+            do_sync(&a, &r);
+            dev_add(7);
+            af_at = at;
+            af_store = store;
+            int rc = do_sync_f(&a, &r);
+            if (rc != -4)
+                bad++;
+            do_sync(&a, &r);
+            if (jn != 17u || dups() != 0u)
+                bad++;
+        }
+    }
+    CHECK(bad == 0,
+          "append_fail: failed write during incremental sync -> every record stored once");
+
+    int bad2 = 0;
+    for (int store = 0; store <= 1; store++) {
+        for (int at = 0; at <= 6; at++) {
+            start(&a);
+            dev_add(20);
+            do_sync(&a, &r);
+
+            uint32_t w = 0;
+            for (uint32_t i = 0; i < jn; i++) {
+                if (i == 3u || i == 5u || i == 7u || i == 9u ||
+                    i == 11u || i == 13u || i == 15u)
+                    continue;
+                if (w != i)
+                    memmove(J[w], J[i], 32);
+                w++;
+            }
+            jn = w;
+
+            a.have = 0;
+            af_at = at;
+            af_store = store;
+            do_sync_f(&a, &r);
+            do_sync(&a, &r);
+            if (jn != 20u || dups() != 0u)
+                bad2++;
+        }
+    }
+    CHECK(bad2 == 0,
+          "append_fail: failed write during rescan -> every record stored once");
+}
+
+static void test_equal_values(void) {
+    xsync_anchor_t a;
+    xsync_res_t r;
+    start(&a);
+
+    dev_add(10000);
+    for (uint32_t i = 0; i < 10000u; i++)
+        D[i].oa = D[i].avg = 289.0f;
+    do_sync(&a, &r);
+    CHECK(jn == 10000u, "equal: 10000 equal readings are 10000 records");
+
+    reboot(&a);
+    do_sync(&a, &r);
+    CHECK(jn == 10000u, "equal: reboot adds nothing");
+
+    dev_add(1);
+    D[0].oa = D[0].avg = 289.0f;
+    do_sync(&a, &r);
+    CHECK(jn == 10001u, "equal: one new equal reading is added");
+}
 /* ---- main ---- */
 int main(void) {
     test_clock_back();
@@ -264,6 +453,9 @@ int main(void) {
     test_reset_fallback();
     test_hdr_fix();
     test_open_policy();
+    test_reboot_no_dup();   /* rc15 */
+    test_append_fail();
+    test_equal_values();
     printf("e2_sync: %d fails\n", g_fails);
     return g_fails ? 1 : 0;
 }

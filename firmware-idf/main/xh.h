@@ -26,10 +26,13 @@ uint32_t xh_count(int64_t from, int64_t to);   /* количество стро�
 FILE    *xh_open(int64_t from, int64_t to);    /* поток CSV как radon.csv, NULL и errno ENOMEM без копии */
 int      xh_stats_json(char *buf, size_t n);   /* статистика JSON */
 bool     xh_imp_begin(void);                   /* начало импорта */
+uint32_t xh_imp_staged(void);                /* строк в буфере импорта, до commit */
 bool     xh_imp_active(void);                  /* импорт активен */
 bool     xh_imp_add(int64_t ts, float radon, float avg, float temp, float hum);/* строка импорта */
 int      xh_imp_commit(int64_t *first, int64_t *last);/* добавлено строк, -1 ошибка, first/last — по всему файлу */
 void     xh_imp_abort(void);                   /* отмена импорта */
+#define XH_HAS_PARTIAL 1
+bool     xh_imp_partial(uint32_t *want);        /* последний commit записал не всё: true, want — сколько собирался */
 int      xh_test_upsert(int64_t start, int64_t end);/* 0, -2 нет места (32 замера), -1 ошибка NVS; end==0 — замер идёт */
 bool     xh_test_close(int64_t start, int64_t end);/* закрыть замер */
 bool     xh_test_find(int64_t start, int64_t *end);/* найти замер, end=0 если идёт */

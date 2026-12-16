@@ -76,6 +76,7 @@ void xh_clear(void)
 {
     xh_lock();
     s_c.n = 0;
+    s_c.pend = 0;   /* строки открытого пакета тоже отбрасываем: иначе xh_bulk_end вернёт неполную копию */
     xh_unlock();
     radon_stats_bump_generation();
 }
@@ -244,9 +245,16 @@ int xh_stats_json(char *buf, size_t n)
 }
 
 /* ── import ── */
+static uint32_t s_imp_want;      /* сколько строк commit собирался записать */
+static bool s_imp_partial;       /* commit остановился на отказе записи: записана только часть */
+
+bool xh_imp_partial(uint32_t *want) { if (want) *want = s_imp_want; return s_imp_partial; }
+
 bool xh_imp_begin(void)
 {
     if (s_imp_on) return false;
+    s_imp_partial = false;
+    s_imp_want = 0;
     s_imp = (xh_row_t *)heap_caps_malloc((size_t)XH_IMP_MAX * sizeof(xh_row_t),
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_imp == NULL) {
@@ -261,6 +269,7 @@ bool xh_imp_begin(void)
 }
 
 bool xh_imp_active(void) { return s_imp_on; }
+uint32_t xh_imp_staged(void) { return s_imp_on ? s_imp_n : 0; }
 
 void xh_imp_abort(void)
 {
@@ -274,7 +283,7 @@ bool xh_imp_add(int64_t ts, float radon, float avg, float temp, float hum)
 {
     if (!s_imp_on) return false;
 
-    if (ts < 1700000000LL || ts > 0xFFFFFFFFLL) return true; /* игнор */
+    if (ts < 1700000000LL || ts > 0x7FFFFFFFLL) return true; /* игнор; верхняя граница — int32 записи журнала (xlog_imp_t.ts) */
 
     if (s_imp_n == 0) { s_imp_first = ts; s_imp_last = ts; }
     else {
@@ -327,6 +336,10 @@ int xh_imp_commit(int64_t *first, int64_t *last)
         if (xlog_append_rec(rec) != 0) {
             ESP_LOGE(TAG, "imp commit: log append fail at %u/%u", (unsigned)i, (unsigned)k);
             xh_bulk_end();
+            s_imp_partial = true;   /* границы — только по записанным строкам (s_imp отсортирован и сжат фильтром) */
+            s_imp_want = k;
+            if (first) *first = added > 0 ? (int64_t)s_imp[0].ts : 0;
+            if (last) *last = added > 0 ? (int64_t)s_imp[added - 1].ts : 0;
             free(s_imp);
             s_imp = NULL;
             s_imp_n = 0;

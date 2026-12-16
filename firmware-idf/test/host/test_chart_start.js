@@ -50,7 +50,7 @@ check(calls.n === 1, 'повторный опрос не перечитывае�
 {
 const puts = [], resolvers = [];
 const fetch = () => new Promise(r => resolvers.push(r));
-const add = new Function('fetch','multiPutSeries','multiUpdateLegend','multiUpdateStats','multiRedraw', grab('multiAddFromBoard') + '\nreturn multiAddFromBoard;')(fetch, e => puts.push(e), ()=>{}, ()=>{}, ()=>{});
+const add = new Function('fetch','multiPutSeries','multiUpdateLegend','multiUpdateStats','multiRedraw', grab('historyFullStats') + '\n' + grab('multiAddFromBoard') + '\nreturn multiAddFromBoard;')(fetch, e => puts.push(e), ()=>{}, ()=>{}, ()=>{});
 const p1 = add('x', DEV, 0);
 const p2 = add('x', OWN, 0);
 const resp = (t, total) => ({ok: true, json: async () => ({total, points: [{t, r: 5}]})});
@@ -65,7 +65,7 @@ check(puts[0].total === 8700 && puts[0].from === OWN, 'total и from сохра�
 {
 const urls = []; let redraws = 0;
 const fetch = async u => { urls.push(u); return {ok: true, json: async () => ({total: 1008})}; };
-const cnt = new Function('fetch','multiRedraw', grab('multiPeriodCount') + '\nreturn multiPeriodCount;')(fetch, () => {redraws++;});
+const cnt = new Function('fetch','multiRedraw', grab('historyFullStats') + '\n' + grab('multiPeriodCount') + '\nreturn multiPeriodCount;')(fetch, () => {redraws++;});
 const s = {points: Array.from({length: 100}, (_, i) => ({t: OWN + i * 6000})), total: 8700, from: OWN, to: 0};
 check(cnt([s], null, false) === 8700, 'multiPeriodCount: весь период');
 check(cnt([s], {min: OWN, max: OWN + 999999}, true) === 8700, 'multiPeriodCount: окно покрывает');

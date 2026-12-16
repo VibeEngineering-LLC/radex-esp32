@@ -20,19 +20,19 @@ static int N = 0;
 static void ref_period(int64_t now, uint32_t back, radon_period_t *out)
 {
     int64_t start_time = now - back;
-    float sum = 0.0f; uint32_t points = 0, rows = 0; int64_t min_ts = 0, max_ts = 0;
+    double sum = 0.0;   /* rc15: double — эталон тот же цикл, но точная сумма */ uint32_t points = 0, rows = 0; int64_t min_ts = 0, max_ts = 0;
     for (int i = 0; i < N; i++) {
         int64_t ts = R[i].ts;
         if (ts >= start_time && radex_time_valid((time_t)ts)) {
             if (points == 0 || ts < min_ts) min_ts = ts;
             if (points == 0 || ts > max_ts) max_ts = ts;
-            sum += R[i].radon * (float)R[i].w;
+            sum += (double)R[i].radon * (double)R[i].w;
             points += R[i].w;
             rows++;
         }
     }
     if (points == 0) { out->mean = 0.0f; out->points = 0; out->coverage = 0.0f; out->span_sec = 0; out->valid = false; return; }
-    out->mean = sum / points;
+    out->mean = (float)(sum / (double)points);
     out->points = points;
     out->span_sec = max_ts - min_ts;
     uint32_t span = (uint32_t)(max_ts - min_ts);
@@ -44,21 +44,21 @@ static void ref_period(int64_t now, uint32_t back, radon_period_t *out)
 
 static void ref_all(radon_period_t *out)
 {
-    float sum = 0.0f; uint32_t points = 0; int64_t first_ts = 0, last_ts = 0;
+    double sum = 0.0;   /* rc15: double — эталон тот же цикл, но точная сумма */ uint32_t points = 0; int64_t first_ts = 0, last_ts = 0;
     for (int i = 0; i < N; i++) {
         int64_t ts = R[i].ts;
         if (radex_time_valid((time_t)ts)) {
             if (points == 0 || ts < first_ts) first_ts = ts;
             if (points == 0 || ts > last_ts) last_ts = ts;
-            sum += R[i].radon * (float)R[i].w;
+            sum += (double)R[i].radon * (double)R[i].w;
             points += R[i].w;
         }
     }
-    if (points > 0) { out->mean = sum / points; out->points = points; out->span_sec = last_ts - first_ts; out->coverage = 1.0f; out->valid = points >= 3; }
+    if (points > 0) { out->mean = (float)(sum / (double)points); out->points = points; out->span_sec = last_ts - first_ts; out->coverage = 1.0f; out->valid = points >= 3; }
     else { out->mean = 0.0f; out->points = 0; out->span_sec = 0; out->coverage = 0.0f; out->valid = false; }
 }
 
-typedef struct { float sum; uint32_t points; int64_t first_ts, last_ts; } ref_win_t;
+typedef struct { double sum; uint32_t points; int64_t first_ts, last_ts; } ref_win_t;
 
 static void ref_assess(int64_t from, int64_t to, ref_win_t *o)
 {
@@ -70,7 +70,7 @@ static void ref_assess(int64_t from, int64_t to, ref_win_t *o)
         if (radex_time_valid((time_t)ts)) {
             if (o->points == 0 || ts < o->first_ts) o->first_ts = ts;
             if (o->points == 0 || ts > o->last_ts) o->last_ts = ts;
-            o->sum += R[i].radon * (float)R[i].w;
+            o->sum += (double)R[i].radon * (double)R[i].w;
             o->points += R[i].w;
         }
     }

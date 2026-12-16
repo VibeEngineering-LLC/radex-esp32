@@ -3,7 +3,7 @@
 crc_unchecked|main/xlog_rec.h|txg|кейс 2|s/    if (!xlog_crc_ok(r))    return XR_TORN;//
 head_first_hdr|main/xlog_ring.h|txg|кейс 3|s/if (seq > best_seq) {/if (best < 0) {/
 erase_unchecked|main/xlog_ring.h|txg|кейс 3|s/if (xlog_blank(r->buf, XLOG_SECTOR))/if (1)/
-used_sector_free|main/xlog_ring.h|txg|кейс 4|/xlog_sect_busy(const/,/^}/s/if (c == XR_LIVE || c == XR_SKIP) return 1;/if (0) return 1;/
+used_sector_free|main/xlog_ring.h|txg|кейс 4|/xlog_sect_busy(const/,/^}/s/if (xlog_is_rec(c)) return 1;/if (0) return 1;/
 busy_any_header|main/xlog_ring.h|txg|кейс 10|s/if (xlog_hdr_ok(sec, &s, NULL)) return s != expect_seq;/if (xlog_hdr_ok(sec, \&s, NULL)) return 1;/
 no_head_extend|main/xlog_ring.h|txg|кейс 11:|s/r->head = nx; r->head_seq = r->head_seq + 1; r->hdr_bad++;/break;/
 no_first_extend|main/xlog_ring.h|txg|кейс 11б|s/if (hr == 1) { r->head = (int)XLOG_RING_FIRST;/if (0) { r->head = (int)XLOG_RING_FIRST;/

@@ -1222,10 +1222,11 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     }
     // первый проход — rows (строки файла в интервале) и total (сумма весов); логика — hist_out.h
     long total = 0;
+    hstat_t hst;   /* все числа окна — по всем строкам интервала, а не по прореженным точкам */
 #if CONFIG_RADEX_VARIANT_USB
-    int rows = hist_range_count_it(xh_it_next, &it, from, to, &total);
+    int rows = hist_range_count_it_m(xh_it_next, &it, from, to, &total, &hst);
 #else
-    int rows = hist_range_count(f, line, sizeof(line), radon_csv_parse, from, to, &total);
+    int rows = hist_range_count_m(f, line, sizeof(line), radon_csv_parse, from, to, &total, &hst);
     fclose(f);
 #endif
     if (rows < 0) {
@@ -1259,9 +1260,10 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     // -opt1 (F2): точки копятся в буфере 1 КиБ и уходят пачками (до opt1 — по два вызова отправки на точку); каждая
     // отправка проверяется
     static char chunk[1024];   /* static безопасен только пока httpd однопоточный, см. шапку файла */
-    static char pt[128];       /* одна точка с запятой: не длиннее ~110 Б */
+    static char pt[384];       /* точка с запятой ~110 Б; заголовок со статистикой окна ~230 Б */
     hout_t o;
     hout_init(&o, ws_send_chunk, req, chunk, sizeof(chunk));
+    o.st = hst;
     httpd_resp_set_type(req, "application/json");
 #if CONFIG_RADEX_VARIANT_USB
     int sent = hist_range_emit_it(xh_it_next, &it, from, to, max, rows, total, step, &o, pt, sizeof(pt));
@@ -1384,6 +1386,23 @@ static esp_err_t handle_tests_points(httpd_req_t *req)
    ляжет на флеш, а раздел storage — 2 МБ (partitions.csv). */
 #define RADON_IMPORT_MAX_BYTES (1024 * 1024)
 
+/* принято 0 строк: страница получает причину и число отклонённых строк (JSON), а не голый HTTP 500 */
+static esp_err_t import_zero_reply(httpd_req_t *req, bool all_rejected, const char *errmsg)
+{
+    if (!all_rejected) {   /* отказ (хранилище, запись, нет строк данных) — код ошибки; 200 с rows:0 только «все строки отклонены по содержимому» */
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, errmsg);
+        return ESP_FAIL;
+    }
+    uint32_t want = 0;
+    bool part = radon_stats_import_partial(&want);   /* запись оборвалась ещё на первой строке */
+    char z[200];
+    int zl = snprintf(z, sizeof(z),
+                      "{\"ok\":false,\"partial\":%s,\"expected\":%u,\"rejected_w\":%u,\"start\":0,\"rows\":0,\"label\":\"\"}",
+                      part ? "true" : "false", (unsigned)want, (unsigned)radon_stats_import_rejected());
+    if (zl < 0 || zl >= (int)sizeof(z)) return httpd_resp_send_500(req);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, z, zl);
+}
 static esp_err_t handle_history_import_body(httpd_req_t *req)
 {
     /* content_len у esp_http_server — size_t, поэтому «пусто» это ровно ноль,
@@ -1463,11 +1482,10 @@ static esp_err_t handle_history_import_body(httpd_req_t *req)
     if (strncmp(req->uri, "/api/tests/import", 17) == 0) {
     // Завершаем импорт как отдельный замер
     int rows = 0;
+    bool all_rej = radon_stats_import_staged() == 0 && radon_stats_import_rejected() > 0;   /* до commit: он сбрасывает счётчик строк */
     time_t start = radon_stats_import_commit_as_test(&rows);
     if (start <= 0) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                            "импорт отклонён: годных строк с датой нет либо хранилище занято");
-        return ESP_FAIL;
+        return import_zero_reply(req, all_rej, "импорт отклонён: годных строк с датой нет либо хранилище занято");
     }
 
     // Пытаемся извлечь метку из строки запроса
@@ -1488,8 +1506,12 @@ static esp_err_t handle_history_import_body(httpd_req_t *req)
 
     // Формируем JSON-ответ
     char rout[400];
-    int rlen = snprintf(rout, sizeof(rout), "{\"ok\":true,\"start\":%lld,\"rows\":%d,\"label\":\"%s\"}",
-                        (long long)start, rows, stored_js);
+    uint32_t want = 0;
+    bool part = radon_stats_import_partial(&want);   /* запись оборвалась: принята только часть строк */
+    int rlen = snprintf(rout, sizeof(rout),
+                        "{\"ok\":%s,\"partial\":%s,\"expected\":%u,\"rejected_w\":%u,\"start\":%lld,\"rows\":%d,\"label\":\"%s\"}",
+                        part ? "false" : "true", part ? "true" : "false", (unsigned)want,
+                        (unsigned)radon_stats_import_rejected(), (long long)start, rows, stored_js);
     if (rlen < 0 || rlen >= (int)sizeof(rout)) {
         return httpd_resp_send_500(req);
     }
@@ -1499,15 +1521,18 @@ static esp_err_t handle_history_import_body(httpd_req_t *req)
     return httpd_resp_send(req, rout, rlen);
     }
 
+    uint32_t staged = radon_stats_import_staged();
     int n = radon_stats_import_commit();
-    if (n < 0) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "импорт отклонён: годных строк нет либо хранилище занято");
-        return ESP_FAIL;
+    if (n < 0 || (n == 0 && staged == 0)) {   /* n == 0 при прочитанных строках — все уже есть в истории, это не отказ */
+        return import_zero_reply(req, staged == 0 && radon_stats_import_rejected() > 0, "импорт отклонён: годных строк нет либо хранилище занято");
     }
 
-    char out[96];
-    int len = snprintf(out, sizeof(out), "{\"ok\":true,\"rows\":%d,\"generation\":%u}",
-                       n, (unsigned)radon_stats_generation());
+    uint32_t hwant = 0;
+    bool hpart = radon_stats_import_partial(&hwant);
+    char out[160];
+    int len = snprintf(out, sizeof(out), "{\"ok\":%s,\"partial\":%s,\"expected\":%u,\"rejected_w\":%u,\"rows\":%d,\"generation\":%u}",
+                       hpart ? "false" : "true", hpart ? "true" : "false", (unsigned)hwant,
+                       (unsigned)radon_stats_import_rejected(), n, (unsigned)radon_stats_generation());
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, out, len);
     ESP_LOGW(TAG, "#RADEX-174: импорт истории принят, строк: %d", n);

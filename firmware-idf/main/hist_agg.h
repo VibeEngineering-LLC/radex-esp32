@@ -20,7 +20,7 @@ enum { HA_D1 = 0, HA_D7, HA_D30, HA_D365, HA_ALL, HA_TEST, HA_NWIN };
 
 typedef struct {
     int64_t  from, to;      // строка берётся, если (from == 0 || ts >= from) && (to == 0 || ts <= to)
-    float    sum;           // сумма radon * вес
+    double   sum;           // сумма radon * вес (double: float терял разряды на 10^5 строк)
     uint32_t points;        // сумма весов (измерений)
     uint32_t rows;          // строк
     int64_t  min_ts, max_ts;
@@ -61,7 +61,7 @@ static inline void hist_agg_row(hist_agg_t *a, int64_t ts, float radon, uint32_t
         if (x->to != 0 && ts > x->to) continue;
         if (x->points == 0 || ts < x->min_ts) x->min_ts = ts;
         if (x->points == 0 || ts > x->max_ts) x->max_ts = ts;
-        x->sum += radon * (float)w;
+        x->sum += (double)radon * (double)w;
         x->points += w;
         x->rows++;
     }
@@ -80,7 +80,7 @@ static inline void hist_agg_period(const hist_agg_t *a, int i, radon_period_t *o
         out->valid = false;
         return;
     }
-    out->mean = x->sum / x->points;
+    out->mean = (float)(x->sum / (double)x->points);
     out->points = x->points;
     out->span_sec = (uint32_t)(x->max_ts - x->min_ts);
     uint32_t span = (uint32_t)(x->max_ts - x->min_ts);
@@ -95,7 +95,7 @@ static inline void hist_agg_all(const hist_agg_t *a, radon_period_t *out)
 {
     const hist_agg_win_t *x = &a->w[HA_ALL];
     if (x->points > 0) {
-        out->mean = x->sum / x->points;
+        out->mean = (float)(x->sum / (double)x->points);
         out->points = x->points;
         out->span_sec = (uint32_t)(x->max_ts - x->min_ts);
         out->coverage = 1.0f;

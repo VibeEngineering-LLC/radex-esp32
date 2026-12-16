@@ -309,21 +309,20 @@ static int ref_range(const char *path, long long from, long long to, int max, si
     fclose(f);
     if (rows == 0) { send_empty(s); return 1; }
     int step = 1;
-    if (rows > max) { step = rows / max; if (step < 1) step = 1; }
+    /* rc15: число точек не больше max (с первой и последней): шаг — потолок (rows-1)/(max-1), последняя строка отдаётся всегда */
+    if (rows > max) { int m = max < 2 ? 2 : max; step = (rows - 1 + m - 2) / (m - 1); if (step < 1) step = 1; }
     f = fopen(path, "r");
     char chunk[1024];
     int chunk_len = snprintf(chunk, sizeof(chunk), "{\"total\":%ld,\"rows\":%d,\"step\":%d,\"points\":[", total, rows, step);
     sink_send(s, chunk, (size_t)chunk_len);
-    int count = 0, sent = 0, send_first = 1;
+    int count = 0, sent = 0;
     while (fgets(line, sizeof(line), f)) {
         if (sent >= rows) break;
         if (tparse(line, &row)) {
             long long ts = (long long)row.ts;
             float radon = row.radon, temp = row.temp, hum = row.hum;
             if (ts >= from && (to == 0 || ts <= to)) {
-                if (rows > max && count % step != 0 && count != 0 && count != rows - 1) { count++; continue; }
-                if (count == 0 || send_first) { send_first = 0; }
-                else if (rows > max && count % step != 0) { count++; continue; }
+                if (rows > max && count % step != 0 && count != rows - 1) { count++; continue; }
                 float r_f = radon, c_f = temp, h_f = hum;
                 if (isnan(radon)) r_f = -1.0f;
                 if (isnan(temp)) c_f = -100.0f;

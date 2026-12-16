@@ -167,7 +167,7 @@ static int rs_stats_maint_json(char *buf, size_t len);
 #include "test_cnt_cache.h"/* подсчёт по файлам замеров */
 static tcc_t s_tcc;
 static const hist_agg_t *rs_agg_get(time_t t_from, time_t t_to);
-static void rs_assess_finish(radon_assess_t *out, float sum, uint32_t points, time_t first_ts, time_t last_ts,
+static void rs_assess_finish(radon_assess_t *out, double sum, uint32_t points, time_t first_ts, time_t last_ts,
                              time_t test_start, float c_rl, float u_d, bool restricted);
 static hist_wr_stat_t s_wr;        /* очередь и счётчики записи живых точек (очередь и флаг maint — под s_wq_mux) */
 static uint32_t s_wr_lock_lost;    /* живые точки, не дождавшиеся мьютекса истории (RS_LOCK_MS_WRITE); атомарно */
@@ -967,7 +967,7 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
     time_t now = time(NULL);
     time_t first_ts = 0;
     time_t last_ts = 0;
-    float sum = 0.0f;
+    double sum = 0.0;   /* double: float терял разряды суммы на ~10^5 строк */
     uint32_t points = 0;
 
 #if !CONFIG_RADEX_VARIANT_USB
@@ -988,7 +988,7 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
 
 #if CONFIG_RADEX_VARIANT_USB
     radon_row_t row;
-    while (xh_it_next(&it, &row)) if (true)
+    while (xh_it_next(&it, &row)) if (radon_row_valid(row.radon, row.w))   /* одно правило годной строки для range, stats и assess */
 #else
     radon_row_t row;
     while (fgets(line, sizeof(line), f)) if (radon_csv_parse(line, &row))
@@ -1000,7 +1000,7 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
             if (is_valid_time(ts)) {
                 if (points == 0 || ts < first_ts) first_ts = ts;
                 if (points == 0 || ts > last_ts) last_ts = ts;
-                sum += row.radon * (float)row.w;
+                sum += (double)row.radon * (double)row.w;
                 points += row.w;
             }
         }
@@ -1013,7 +1013,7 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
 /* заключение по уже собранным сумме, числу измерений и границам — общее для оценки по файлу
    (radon_stats_assess_src_locked) и для /api/stats, где суммы приходят из однопроходного агрегата (hist_agg.h). Тело —
    прежний хвост radon_stats_assess_src_locked без изменений. */
-static void rs_assess_finish(radon_assess_t *out, float sum, uint32_t points, time_t first_ts, time_t last_ts,
+static void rs_assess_finish(radon_assess_t *out, double sum, uint32_t points, time_t first_ts, time_t last_ts,
                              time_t test_start, float c_rl, float u_d, bool restricted)
 {
     memset(out, 0, sizeof(*out));
@@ -1028,10 +1028,18 @@ static void rs_assess_finish(radon_assess_t *out, float sum, uint32_t points, ti
     }
 
     // Вычисляем среднее за весь период
-    float c = sum / points;
+    float c = (float)(sum / (double)points);
 
     // Определяем длительность измерений в сутках
+    #if CONFIG_RADEX_VARIANT_USB
+    /* USB: одно определение для /api/stats, /api/assess и страницы: от первой до последней фактической точки окна
+       (test_start — только граница отбора строк, длительность по ней не считается) */
+    (void)test_start;
+    int days = (int)((last_ts - first_ts) / (24 * 3600));
+#else
+    /* BLE: как в базе 7bfbea2 — от отметки старта, если она есть, иначе от первой точки */
     int days = (int)((last_ts - (test_start != 0 ? test_start : first_ts)) / (24 * 3600));
+#endif
     if (days < 1) days = 1;
 
     /* Среднее и длительность отдаём ВСЕГДА, даже когда до оценки не дотянули:
@@ -1136,12 +1144,12 @@ static bool rs_ast_save(const astart_t *v) {
     return err == ESP_OK;
 }
 
-static int64_t rs_ast_from(void) {
+__attribute__((unused)) static int64_t rs_ast_from(void) {
     rs_ast_load();
     return astart_from(&s_ast, s_dev_start);
 }
 
-static int rs_ast_patch(char *buf, size_t len, int n, float c_rl, float u_d, bool restricted) {
+__attribute__((unused)) static int rs_ast_patch(char *buf, size_t len, int n, float c_rl, float u_d, bool restricted) {
     if (n < 0 || (size_t)n >= len) return n;
     char *p = strstr(buf, "\"assess\":{");
     if (!p) return n;
@@ -1199,8 +1207,12 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
        чем ждут другие читатели (5 с). Числа те же: test/host/test_hist_agg.c сверяет агрегат с прежними циклами бит в бит. */
     time_t tstart_raw = radon_stats_test_start_locked();
     time_t tend = radon_stats_test_end_locked();
-    /* оценка — только с начала, выбранного пользователем (assess_start.h); без выбора окно прежнее, оценка не считается */
+    /* USB: оценка — только с начала, выбранного пользователем (assess_start.h); без выбора окно прежнее, оценка не считается. BLE: выбора даты нет (решение оператора rc15), оценка как в базе 7bfbea2 */
+#if CONFIG_RADEX_VARIANT_USB
     time_t cfrom = (time_t)rs_ast_from();
+#else
+    time_t cfrom = 0;   /* BLE: даты начала не спрашиваем, оценка как в базе 7bfbea2 (окно и отметка замера) */
+#endif
     const hist_agg_t *ag = rs_agg_get(cfrom ? cfrom : (time_t)dev_session_window_from(tstart_raw, s_dev_start), cfrom || s_dev_start ? 0 : tend);
     if (!ag) {
         return snprintf(buf, len,
@@ -1234,9 +1246,16 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
     /* оценка — по окну замера из того же прохода (прежде radon_stats_assess: отдельное чтение файла) */
     radon_assess_t assess = {0};
     const hist_agg_win_t *tw = &ag->w[HA_TEST];
-    if (cfrom)
-        rs_assess_finish(&assess, tw->sum, tw->points, (time_t)tw->min_ts, (time_t)tw->max_ts, 0, c_rl, u_d,
-                         restricted);
+#if CONFIG_RADEX_VARIANT_USB
+    if (cfrom)   /* USB: без выбора даты оценка не считается */
+#endif
+        rs_assess_finish(&assess, tw->sum, tw->points, (time_t)tw->min_ts, (time_t)tw->max_ts,
+#if CONFIG_RADEX_VARIANT_USB
+                         0,
+#else
+                         tstart_raw,   /* BLE: сутки от отметки старта, как в базе 7bfbea2 */
+#endif
+                         c_rl, u_d, restricted);
 
     /* наружу — ЭФФЕКТИВНОЕ начало (явная отметка либо первая годная запись истории — из того же прохода,
        прежде radon_stats_test_start_eff: ещё одно чтение), рядом — было ли оно отмечено человеком.
@@ -1753,13 +1772,13 @@ static int radon_stats_test_points_json_locked(time_t start, char *buf, size_t l
         if (!keep) { count++; continue; }
 
         float r_f = row.radon, c_f = row.temp, h_f = row.hum;
-        if (isnan(row.radon)) r_f = -1.0f;
-        if (isnan(row.temp))  c_f = -100.0f;
-        if (isnan(row.hum) || row.hum == 255.0f) h_f = -1.0f;
+        if (!isfinite(row.radon)) r_f = -1.0f;
+        if (!isfinite(row.temp))  c_f = -100.0f;
+        if (!isfinite(row.hum) || row.hum == 255.0f) h_f = -1.0f;
         char rs[16], cs[16], hs[16];
-        if (r_f < 0 || isnan(r_f)) snprintf(rs, sizeof(rs), "null"); else snprintf(rs, sizeof(rs), "%.2f", r_f);
-        if (c_f < -90 || isnan(c_f)) snprintf(cs, sizeof(cs), "null"); else snprintf(cs, sizeof(cs), "%.1f", c_f);
-        if (h_f < 0 || h_f > 100 || isnan(h_f)) snprintf(hs, sizeof(hs), "null"); else snprintf(hs, sizeof(hs), "%.0f", h_f);
+        if (r_f < 0 || !isfinite(r_f)) snprintf(rs, sizeof(rs), "null"); else snprintf(rs, sizeof(rs), "%.2f", r_f);
+        if (c_f < -90 || !isfinite(c_f)) snprintf(cs, sizeof(cs), "null"); else snprintf(cs, sizeof(cs), "%.1f", c_f);
+        if (h_f < 0 || h_f > 100 || !isfinite(h_f)) snprintf(hs, sizeof(hs), "null"); else snprintf(hs, sizeof(hs), "%.0f", h_f);
 
         /* w отдаётся всегда: страница считает по этим точкам среднее, и без
            веса суточная средняя из 25 измерений весила бы столько же, сколько
@@ -2221,7 +2240,9 @@ int radon_stats_json(char *buf, size_t len, float c_rl, float u_d, bool restrict
         return rs_stats_maint_json(buf, len);
     }
     int result = radon_stats_json_locked(buf, len, c_rl, u_d, restricted);
+#if CONFIG_RADEX_VARIANT_USB
     result = rs_ast_patch(buf, len, result, c_rl, u_d, restricted);   /* выбор начала оценки */
+#endif
     if (result > 0) result = rs_hist_write_json(buf, len, result);   /* счётчики записи истории (issue #4) */
     radon_stats_unlock();
     return result;
@@ -2477,10 +2498,32 @@ static bool radex_csv_parse(const char *line, radon_row_t *out) {
 }
 
 
+static uint32_t s_imp_rej_w;   /* USB: строк с весом больше 1, отклонённых в последнем импорте */
+uint32_t radon_stats_import_rejected(void) { return s_imp_rej_w; }
+uint32_t radon_stats_import_staged(void)   /* строк данных, принятых разбором в текущем импорте */
+{
+#if CONFIG_RADEX_VARIANT_USB
+    return xh_imp_staged();
+#else
+    return (uint32_t)s_import_rows;
+#endif
+}
+bool radon_stats_import_partial(uint32_t *want)
+{
+#if CONFIG_RADEX_VARIANT_USB
+    return xh_imp_partial(want);
+#else
+    if (want) *want = 0;
+    return false;
+#endif
+}
+
 bool radon_stats_import_begin(void)
 {
+    s_imp_rej_w = 0;   /* счётчик отклонённых — для обоих вариантов */
     #if CONFIG_RADEX_VARIANT_USB
     if (rs_ota_refuse("импорт")) return false;
+    s_imp_rej_w = 0;
     return xh_imp_begin();   /* Э2.9: буфер в PSRAM */
 #endif
     if (!mounted) return false;
@@ -2518,8 +2561,15 @@ bool radon_stats_import_line(const char *line)
        длительность замера. */
     if (!(row.ts >= 1700000000 || row.ts < 0)) return true;
 
+    #if CONFIG_RADEX_VARIANT_USB
+    /* USB-копия хранит строку как одно измерение (запись журнала без веса), метка — int32: уплотнённую строку принять
+       молча значило бы исказить среднее и число измерений, метку после 2038 года — потерять при записи. */
+    if (row.ts > 0x7FFFFFFFLL) return true;
+    if (row.w > 1) { s_imp_rej_w++; return true; }
+#endif
     // Пропускаем строки с NaN или отрицательным значением радона
-    if (isnan(row.radon) || row.radon < 0) return true;
+    if (isinf(row.radon)) { s_imp_rej_w++; return true; }   /* бесконечность не принимаем и считаем */
+    if (!isfinite(row.radon) || row.radon < 0) return true;
 
     /* значения вне физических границ на входе не сохраняем как
        числа. Импортируют в том числе выгрузки, сделанные ДО этой правки, а в
@@ -3556,7 +3606,7 @@ static const hist_agg_t *rs_agg_get(time_t t_from, time_t t_to)
     uint32_t n = 0;
 #if CONFIG_RADEX_VARIANT_USB
     radon_row_t row;
-    while (xh_it_next(&it, &row)) if (true)
+    while (xh_it_next(&it, &row)) if (radon_row_valid(row.radon, row.w))
 #else
     radon_row_t row;
     while (fgets(line, sizeof(line), f)) if (radon_csv_parse(line, &row))

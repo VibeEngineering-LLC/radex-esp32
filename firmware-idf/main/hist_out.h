@@ -50,7 +50,78 @@ static inline int hist_export_stream(FILE *f, char *buf, size_t cap, const char 
 #include "radon_stats.h"   // radon_row_t
 
 /* ── тип колбэка парсинга строки CSV ── */
+#include "hist_step.h"
 typedef bool (*hout_parse_fn)(const char *line, radon_row_t *out);  // в прошивке radon_csv_parse
+
+typedef struct {
+    long   vn;      /* число строк с действительным radon (не NaN, >= 0) */
+    long   ww;      /* сумма весов этих строк */
+    double wsum;    /* сумма radon*вес */
+    double mean;    /* сдвиг: первое годное значение (суммы ниже — относительно него, без деления на строку) */
+    double s1;      /* Σ вес·(x−сдвиг) */
+    double m2;      /* Σ вес·(x−сдвиг)²; ssq = m2 − s1²/ww, см. hstat_ssq */
+    double vmin, vmax;   /* минимум и максимум radon */
+    long long tfirst, tlast;   /* наименьшая и наибольшая метка времени этих строк */
+    long   wc, wh;  /* сумма весов строк с действительной температурой / влажностью (независимо от radon) */
+    void  *steps;   /* гистограммы шагов (hist_step.h), живут до конца прохода подсчёта */
+    long   med[3];  /* медиана шага, с: радон, температура, влажность; 0 — нет */
+} hstat_t;
+
+static inline void hstat_init(hstat_t *s)
+{
+    s->vn = 0;
+    s->ww = 0;
+    s->wsum = 0.0;
+    s->mean = 0.0;
+    s->m2 = 0.0;
+    s->s1 = 0.0;
+    s->vmin = 0.0;
+    s->vmax = 0.0;
+    s->tfirst = 0;
+    s->tlast = 0;
+    s->wc = 0;
+    s->wh = 0;
+    s->steps = NULL;
+    s->med[0] = s->med[1] = s->med[2] = 0;
+}
+
+/* сумма квадратов отклонений от среднего: устойчиво (сдвиг первым значением, double) */
+static inline double hstat_ssq(const hstat_t *s)
+{
+    double v = s->m2 - s->s1 * s->s1 / (double)s->ww;
+    return v > 0.0 ? v : 0.0;
+}
+
+static inline void hstat_add(hstat_t *s, const radon_row_t *row)
+{
+    if (isfinite(row->temp) && row->temp >= -90.0f)
+        { s->wc += (long)row->w; hstep_add(&s->steps, 1, (long long)row->ts, row->w); }
+    if (isfinite(row->hum) && row->hum != 255.0f && row->hum >= 0 && row->hum <= 100)
+        { s->wh += (long)row->w; hstep_add(&s->steps, 2, (long long)row->ts, row->w); }
+    if (!radon_row_valid(row->radon, row->w)) return;
+    double w = (double)row->w;
+    s->ww += (long)row->w;
+    s->vn++;
+    hstep_add(&s->steps, 0, (long long)row->ts, row->w);
+    s->wsum += (double)row->radon * w;
+    double x = (double)row->radon;
+    if (s->vn == 1) s->mean = x;   /* сдвиг */
+    double d = x - s->mean;
+    s->s1 += w * d;
+    s->m2 += w * d * d;
+    if (s->vn == 1) {
+        s->vmin = x;
+        s->vmax = x;
+        s->tfirst = (long long)row->ts;
+        s->tlast = (long long)row->ts;
+    } else {
+        if (x < s->vmin) s->vmin = x;
+        if (x > s->vmax) s->vmax = x;
+        long long ts = (long long)row->ts;
+        if (ts < s->tfirst) s->tfirst = ts;
+        if (ts > s->tlast) s->tlast = ts;
+    }
+}
 
 /* ── аккумулятор пакетов ── */
 typedef struct {
@@ -60,6 +131,7 @@ typedef struct {
     size_t cap, len;
     int err;              /* первый ненулевой код send; после него ничего не отправляется */
     unsigned calls;       /* число вызовов send */
+    hstat_t st;
 } hout_t;
 
 static inline void hout_init(hout_t *o, hout_send_fn send, void *ctx, char *buf, size_t cap)
@@ -71,6 +143,7 @@ static inline void hout_init(hout_t *o, hout_send_fn send, void *ctx, char *buf,
     o->len  = 0;
     o->err  = 0;
     o->calls = 0;
+    hstat_init(&o->st);
 }
 
 static inline int hout_flush(hout_t *o)
@@ -103,33 +176,44 @@ static inline int hout_put(hout_t *o, const char *d, size_t n)
 /* ── первый проход: подсчёт строк в интервале ── */
 /* rows — строки файла в интервале (по ним прореживание и отсечка), total — измерения (сумма весов). -1 — ошибка
    чтения (ранее выглядела как конец файла: занижённый rows в «целом» ответе). */
-static inline int hist_range_count(FILE *f, char *line, size_t lsz,
-                                   hout_parse_fn parse,
-                                   long long from, long long to,
-                                   long *total)
+static inline int hist_range_count_m(FILE *f, char *line, size_t lsz,
+                                     hout_parse_fn parse,
+                                     long long from, long long to,
+                                     long *total, hstat_t *st)
 {
     int rows = 0;
     long t = 0;
     radon_row_t row;
+    hstat_init(st);
     while (fgets(line, (int)lsz, f)) {
         if (parse(line, &row) &&
             row.ts >= from && (to == 0 || row.ts <= to)) {
             rows++;
             t += (long)row.w;
+            hstat_add(st, &row);
         }
     }
+    hstep_finish(&st->steps, st->med);
     *total = t;
     return ferror(f) ? -1 : rows;
+}
+
+static inline int hist_range_count(FILE *f, char *line, size_t lsz,
+                                   hout_parse_fn parse,
+                                   long long from, long long to,
+                                   long *total)
+{
+    hstat_t st;
+    return hist_range_count_m(f, line, lsz, parse, from, to, total, &st);
 }
 
 /* ── шаг прореживания ── */
 static inline int hist_range_step(int rows, int max)
 {
-    int step = 1;
-    if (rows > max) {
-        step = rows / max;
-        if (step < 1) step = 1;
-    }
+    if (rows <= max) return 1;
+    if (max < 2) max = 2;
+    int step = (rows - 1 + (max - 2)) / (max - 1);
+    if (step < 1) step = 1;
     return step;
 }
 
@@ -141,15 +225,15 @@ static inline int hist_range_point(char *out, size_t osz, const radon_row_t *row
     float r_f = radon;
     float c_f = temp;
     float h_f = hum;
-    if (isnan(radon)) r_f = -1.0f;
-    if (isnan(temp))  c_f = -100.0f;
-    if (isnan(hum) || hum == 255.0f) h_f = -1.0f;
+    if (!isfinite(radon)) r_f = -1.0f;
+    if (!isfinite(temp))  c_f = -100.0f;
+    if (!isfinite(hum) || hum == 255.0f) h_f = -1.0f;
     char rs[16], cs[16], hs[16];
-    if (r_f < 0 || isnan(r_f)) snprintf(rs, sizeof(rs), "null");
+    if (r_f < 0 || !isfinite(r_f)) snprintf(rs, sizeof(rs), "null");
     else                       snprintf(rs, sizeof(rs), "%.2f", r_f);
-    if (c_f < -90 || isnan(c_f)) snprintf(cs, sizeof(cs), "null");
+    if (c_f < -90 || !isfinite(c_f)) snprintf(cs, sizeof(cs), "null");
     else                         snprintf(cs, sizeof(cs), "%.1f", c_f);
-    if (h_f < 0 || h_f > 100 || isnan(h_f)) snprintf(hs, sizeof(hs), "null");
+    if (h_f < 0 || h_f > 100 || !isfinite(h_f)) snprintf(hs, sizeof(hs), "null");
     else                                    snprintf(hs, sizeof(hs), "%.0f", h_f);
     return snprintf(out, osz, "{\"t\":%lld,\"r\":%s,\"c\":%s,\"h\":%s,\"w\":%u}", ts, rs, cs, hs, (unsigned)row->w);
 }
@@ -163,13 +247,25 @@ static inline int hist_range_emit(FILE *f, char *line, size_t lsz,
                                   int max, int rows, long total, int step,
                                   hout_t *o, char *pt, size_t ptsz)
 {
-    int n = snprintf(pt, ptsz, "{\"total\":%ld,\"rows\":%d,\"step\":%d,\"points\":[", total, rows, step);
+    int n = snprintf(pt, ptsz, "{\"total\":%ld,\"rows\":%d,\"step\":%d", total, rows, step);
     if (n < 0 || (size_t)n >= ptsz) return -1;
+    int m;
+    if (o->st.ww > 0)
+        m = snprintf(pt + n, ptsz - (size_t)n,
+                     ",\"mean\":%.2f,\"vn\":%ld,\"ww\":%ld,\"ssq\":%.4f,"
+                     "\"vmin\":%.2f,\"vmax\":%.2f,\"tfirst\":%lld,\"tlast\":%lld,"
+                     "\"wc\":%ld,\"wh\":%ld,\"med\":%ld,\"medc\":%ld,\"medh\":%ld,\"points\":[",
+                     o->st.wsum / (double)o->st.ww, o->st.vn, o->st.ww, hstat_ssq(&o->st),
+                     o->st.vmin, o->st.vmax, o->st.tfirst, o->st.tlast,
+                     o->st.wc, o->st.wh, o->st.med[0], o->st.med[1], o->st.med[2]);
+    else
+        m = snprintf(pt + n, ptsz - (size_t)n, ",\"points\":[");
+    if (m < 0 || (size_t)m >= ptsz - (size_t)n) return -1;
+    n += m;
     if (hout_put(o, pt, (size_t)n) != 0) return -1;
 
     int count = 0;
     int sent = 0;
-    int send_first = 1;
     radon_row_t row;
 
     while (fgets(line, (int)lsz, f)) {
@@ -182,13 +278,7 @@ static inline int hist_range_emit(FILE *f, char *line, size_t lsz,
         long long ts = (long long)row.ts;
         if (!(ts >= from && (to == 0 || ts <= to))) continue;
 
-        if (rows > max && count % step != 0 && count != 0 && count != rows - 1) {
-            count++;
-            continue;
-        }
-        if (count == 0 || send_first) {
-            send_first = 0;
-        } else if (rows > max && count % step != 0) {
+        if (!(rows <= max || count % step == 0 || count == rows - 1)) {
             count++;
             continue;
         }
@@ -210,21 +300,32 @@ static inline int hist_range_emit(FILE *f, char *line, size_t lsz,
 /* ── USB: те же два прохода по готовым строкам (без CSV); next возвращает false в конце, ошибок чтения нет ── */
 typedef bool (*hout_next_fn)(void *src, radon_row_t *out);
 
-static inline int hist_range_count_it(hout_next_fn next, void *src,
-                                      long long from, long long to,
-                                      long *total)
+static inline int hist_range_count_it_m(hout_next_fn next, void *src,
+                                        long long from, long long to,
+                                        long *total, hstat_t *st)
 {
     int rows = 0;
     long t = 0;
     radon_row_t row;
+    hstat_init(st);
     while (next(src, &row)) {
         if (row.ts >= from && (to == 0 || row.ts <= to)) {
             rows++;
             t += (long)row.w;
+            hstat_add(st, &row);
         }
     }
+    hstep_finish(&st->steps, st->med);
     *total = t;
     return rows;
+}
+
+static inline int hist_range_count_it(hout_next_fn next, void *src,
+                                      long long from, long long to,
+                                      long *total)
+{
+    hstat_t st;
+    return hist_range_count_it_m(next, src, from, to, total, &st);
 }
 
 static inline int hist_range_emit_it(hout_next_fn next, void *src,
@@ -232,13 +333,25 @@ static inline int hist_range_emit_it(hout_next_fn next, void *src,
                                      int max, int rows, long total, int step,
                                      hout_t *o, char *pt, size_t ptsz)
 {
-    int n = snprintf(pt, ptsz, "{\"total\":%ld,\"rows\":%d,\"step\":%d,\"points\":[", total, rows, step);
+    int n = snprintf(pt, ptsz, "{\"total\":%ld,\"rows\":%d,\"step\":%d", total, rows, step);
     if (n < 0 || (size_t)n >= ptsz) return -1;
+    int m;
+    if (o->st.ww > 0)
+        m = snprintf(pt + n, ptsz - (size_t)n,
+                     ",\"mean\":%.2f,\"vn\":%ld,\"ww\":%ld,\"ssq\":%.4f,"
+                     "\"vmin\":%.2f,\"vmax\":%.2f,\"tfirst\":%lld,\"tlast\":%lld,"
+                     "\"wc\":%ld,\"wh\":%ld,\"med\":%ld,\"medc\":%ld,\"medh\":%ld,\"points\":[",
+                     o->st.wsum / (double)o->st.ww, o->st.vn, o->st.ww, hstat_ssq(&o->st),
+                     o->st.vmin, o->st.vmax, o->st.tfirst, o->st.tlast,
+                     o->st.wc, o->st.wh, o->st.med[0], o->st.med[1], o->st.med[2]);
+    else
+        m = snprintf(pt + n, ptsz - (size_t)n, ",\"points\":[");
+    if (m < 0 || (size_t)m >= ptsz - (size_t)n) return -1;
+    n += m;
     if (hout_put(o, pt, (size_t)n) != 0) return -1;
 
     int count = 0;
     int sent = 0;
-    int send_first = 1;
     radon_row_t row;
 
     while (next(src, &row)) {
@@ -247,13 +360,7 @@ static inline int hist_range_emit_it(hout_next_fn next, void *src,
         long long ts = (long long)row.ts;
         if (!(ts >= from && (to == 0 || ts <= to))) continue;
 
-        if (rows > max && count % step != 0 && count != 0 && count != rows - 1) {
-            count++;
-            continue;
-        }
-        if (count == 0 || send_first) {
-            send_first = 0;
-        } else if (rows > max && count % step != 0) {
+        if (!(rows <= max || count % step == 0 || count == rows - 1)) {
             count++;
             continue;
         }

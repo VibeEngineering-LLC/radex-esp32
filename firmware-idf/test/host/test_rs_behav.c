@@ -14,6 +14,20 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include "idf_stubs.h"
+/* NVS-блоб "astart" (выбор начала оценки) в этом тесте хранится по-настоящему */
+static char t_ast_blob[64];
+static size_t t_ast_len;
+static esp_err_t t_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    if (strcmp(key, "astart") != 0 || t_ast_len == 0) return nvs_get_blob(h, key, out, len);
+    memcpy(out, t_ast_blob, t_ast_len); *len = t_ast_len; return ESP_OK;
+}
+static esp_err_t t_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len) {
+    if (strcmp(key, "astart") != 0 || len > sizeof t_ast_blob) return nvs_set_blob(h, key, v, len);
+    memcpy(t_ast_blob, v, len); t_ast_len = len; return ESP_OK;
+}
+#define nvs_get_blob t_get_blob
+#define nvs_set_blob t_set_blob
 #include "radon_stats.c"
 #include <time.h>
 
@@ -709,6 +723,7 @@ static void t_dev_session(void)
 
     /* Сценарий 5: замера пользователя, начало = T0+600, источник device */
     radon_stats_set_dev_session(T0 + 600);
+    CHECK(radon_stats_assess_start_set("s"), "user: выбор начала — сеанс");
     CHECK(radon_stats_start_test(), "user: start_test ok");
     radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
 
@@ -736,11 +751,129 @@ static void t_dev_session(void)
     radon_stats_set_dev_session(0);
     radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
 
-    CHECK(strstr(b, "\"c\":0.0,") != NULL, "nodev: c zero");
+    CHECK(strstr(b, "\"choice\":\"session\"") != NULL, "nodev: выбранный сеанс считается без прибора");
     CHECK(strstr(b, "\"source\":\"user\"") != NULL, "nodev: source user");
 
     /* Очистка состояния */
     radon_stats_set_dev_session(0);
+    t_reset();
+}
+static void t_assess_choice(void)
+{
+    char b[8192];
+    char w[128];
+
+    /* 0. инициализация: история, сеанс, NVS-состояние */
+    t_reset();
+    memset(&s_ast, 0, sizeof s_ast);
+    s_ast_loaded = false;
+    s_ast_sess = -1;
+    s_ast_sess_start = 0;
+    t_ast_len = 0;
+    t_hist(20, T0, 60);
+    radon_stats_set_dev_session(T0 + 600);
+    radon_stats_dev_session_seen(5, T0 + 600);
+
+    /* 1. до выбора: verdict unset, choice none, критериев нет, средняя есть */
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"verdict\":\"unset\",\"choice\":\"none\"") != NULL, "выбора нет: вопрос");
+    CHECK(strstr(b, "\"crit1\"") == NULL, "выбора нет: оценка не считается");
+    CHECK(strstr(b, "\"periods\":{\"d1\":{\"mean\"") != NULL, "выбора нет: средняя работает");
+
+    /* 2. отклоняем невалидные аргументы */
+    CHECK(!radon_stats_assess_start_set("abc"), "мусор не принят");
+    CHECK(!radon_stats_assess_start_set("99999999999"), "дата из будущего не принята");
+
+    /* 3. выбор сеанса: окно с T0+600 */
+    CHECK(radon_stats_assess_start_set("s"), "сеанс: принят");
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"session\",\"choice_from\":%lld}", T0 + 600);
+    CHECK(strstr(b, w) != NULL, "сеанс: окно с начала сеанса");
+    snprintf(w, sizeof w, "\"test\":{\"start\":%lld,", T0 + 600);
+    CHECK(strstr(b, w) != NULL, "сеанс: start");
+
+    /* 4. выбор своей даты T0+900 */
+    snprintf(w, sizeof w, "%lld", T0 + 900);
+    CHECK(radon_stats_assess_start_set(w), "своя: принята");
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"own\",\"choice_from\":%lld}", T0 + 900);
+    CHECK(strstr(b, w) != NULL, "своя: дата");
+    snprintf(w, sizeof w, "\"test\":{\"start\":%lld,", T0 + 900);
+    CHECK(strstr(b, w) != NULL, "своя: окно с даты");
+
+    /* 5. прибор отключён — выбор остаётся */
+    radon_stats_set_dev_session(0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"own\",\"choice_from\":%lld}", T0 + 900);
+    CHECK(strstr(b, w) != NULL, "нет прибора: выбор жив");
+
+    /* 6. перезагрузка платы: выбор восстанавливается из NVS */
+    memset(&s_ast, 0, sizeof s_ast);
+    s_ast_loaded = false;
+    s_ast_sess = -1;
+    s_ast_sess_start = 0;
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"own\",\"choice_from\":%lld}", T0 + 900);
+    CHECK(strstr(b, w) != NULL, "перезагрузка: выбор из NVS");
+
+    /* 7. прибор вернулся, начало не прочитано — выбор жив */
+    radon_stats_dev_session_seen(5, 0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"own\",\"choice_from\":%lld}", T0 + 900);
+    CHECK(strstr(b, w) != NULL, "тот же сеанс без начала: выбор жив");
+
+    /* 8. джиттер начала (+45 с) — выбор жив */
+    radon_stats_dev_session_seen(5, T0 + 645);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"own\",\"choice_from\":%lld}", T0 + 900);
+    CHECK(strstr(b, w) != NULL, "джиттер начала: выбор жив");
+
+    /* 9. сброс прибора: новый номер сеанса — выбор снят */
+    radon_stats_dev_session_seen(6, 0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"verdict\":\"unset\",\"choice\":\"none\"") != NULL, "сброс прибора: вопрос снова");
+
+    /* 10. сброс сохранён в NVS: после перезагрузки снова unset */
+    memset(&s_ast, 0, sizeof s_ast);
+    s_ast.mode = 2;
+    s_ast.start = T0;
+    s_ast_loaded = false;
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"verdict\":\"unset\",\"choice\":\"none\"") != NULL, "сброс прибора: сохранён в NVS");
+
+    /* 11. тот же номер, но начало прыгнуло вперёд — выбор снят */
+    radon_stats_set_dev_session(T0 + 600);
+    radon_stats_dev_session_seen(6, T0 + 600);
+    CHECK(radon_stats_assess_start_set("s"), "повторный выбор");
+    radon_stats_dev_session_seen(6, T0 + 600 + 7 * 3600);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"verdict\":\"unset\",\"choice\":\"none\"") != NULL, "скачок начала: вопрос снова");
+
+    /* 12. BLE: сеанса нет — "s" недоступен; своя дата работает;
+       первый poll привязывает, смена номера снимает выбор */
+    t_reset();
+    memset(&s_ast, 0, sizeof s_ast);
+    s_ast_loaded = false;
+    s_ast_sess = -1;
+    s_ast_sess_start = 0;
+    t_ast_len = 0;
+    t_hist(20, T0, 60);
+    radon_stats_set_dev_session(0);
+    CHECK(!radon_stats_assess_start_set("s"), "BLE: сеанса нет — вариант недоступен");
+    snprintf(w, sizeof w, "%lld", T0 + 300);
+    CHECK(radon_stats_assess_start_set(w), "BLE: своя дата");
+    radon_stats_dev_session_seen(9, 0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    snprintf(w, sizeof w, "\"choice\":\"own\",\"choice_from\":%lld}", T0 + 300);
+    CHECK(strstr(b, w) != NULL, "BLE: первый номер сеанса привязывается, выбор жив");
+    radon_stats_dev_session_seen(10, 0);
+    radon_stats_json(b, sizeof b, 200.0f, 0.3f, false);
+    CHECK(strstr(b, "\"verdict\":\"unset\",\"choice\":\"none\"") != NULL, "BLE: после привязки смена сеанса снимает");
+
+    /* 13. финальная очистка */
+    radon_stats_set_dev_session(0);
+    memset(&s_ast, 0, sizeof s_ast);
+    t_ast_len = 0;
     t_reset();
 }
 /* === Точка входа === */
@@ -767,6 +900,7 @@ int main(void)
     t_mrg();
     t_thin();
     t_dev_session();
+    t_assess_choice();
     t_reset();
     printf("test_rs_behav: %d fail(s)\n", fails);
     return fails;

@@ -24,6 +24,7 @@
 #include "sdkconfig.h"
 #if CONFIG_RADEX_VARIANT_USB
 #include "xh.h"
+#include "xh_it.h"
 /* Э2.7: SPIFFS в USB-варианте не монтируется — вызовы заглушены, символов SPIFFS в образе нет */
 static inline esp_err_t rs_spiffs_off(void) { return ESP_ERR_NOT_SUPPORTED; }   /* вызов, не выражение без эффекта */
 #define esp_vfs_spiffs_register(c) ((void)(c), rs_spiffs_off())
@@ -945,26 +946,38 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
         return;
     }
 
+    #if CONFIG_RADEX_VARIANT_USB
+    xhs_t it;
+    if (!xh_it_open(src, from != 0 ? (int64_t)from : INT64_MIN, to != 0 ? (int64_t)to : INT64_MAX, &it)) {
+        out->verdict = RADON_VERDICT_TOO_SHORT;
+        return;
+    }
+#else
     // Читаем весь файл один раз для всех периодов
     FILE *f = radon_stats_hist_fopen(src);
     if (!f) {
         out->verdict = RADON_VERDICT_TOO_SHORT;
         return;
     }
+#endif
 
+#if !CONFIG_RADEX_VARIANT_USB
     char line[128];
+#endif
     time_t now = time(NULL);
     time_t first_ts = 0;
     time_t last_ts = 0;
     float sum = 0.0f;
     uint32_t points = 0;
 
+#if !CONFIG_RADEX_VARIANT_USB
     // Пропускаем заголовок
     if (!fgets(line, sizeof(line), f)) {
         fclose(f);
         out->verdict = RADON_VERDICT_TOO_SHORT;
         return;
     }
+#endif
 
     /* если человек отметил начало теста, оценка считается ОТ НЕГО.
        Методика оценивает тест — измерение с известным началом. Данные, снятые
@@ -973,9 +986,14 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
        Метки нет — прежнее поведение: считаем по всей истории. */
     time_t test_start = from;
 
-    while (fgets(line, sizeof(line), f)) {
-        radon_row_t row;
-        if (radon_csv_parse(line, &row)) {
+#if CONFIG_RADEX_VARIANT_USB
+    radon_row_t row;
+    while (xh_it_next(&it, &row)) if (true)
+#else
+    radon_row_t row;
+    while (fgets(line, sizeof(line), f)) if (radon_csv_parse(line, &row))
+#endif
+        {
             time_t ts = row.ts;
             if (test_start != 0 && ts < test_start) continue;   /* до начала интервала */
             if (to != 0 && ts > to) continue;                   /* после конца интервала */
@@ -986,9 +1004,9 @@ static void radon_stats_assess_src_locked(const char *src, time_t from, time_t t
                 points += row.w;
             }
         }
-    }
-
+#if !CONFIG_RADEX_VARIANT_USB
     fclose(f);
+#endif
     rs_assess_finish(out, sum, points, first_ts, last_ts, test_start, c_rl, u_d, restricted);
 }
 
@@ -1082,6 +1100,85 @@ static void rs_assess_finish(radon_assess_t *out, float sum, uint32_t points, ti
     out->restricted = restricted;
 }
 
+#include "assess_start.h"
+static astart_t s_ast;
+static bool s_ast_loaded;
+static int32_t s_ast_sess = -1;
+static int64_t s_ast_sess_start;
+
+static void rs_ast_load(void) {
+    if (s_ast_loaded) return;
+    astart_t t;
+    size_t n = sizeof t;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("radon", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = nvs_get_blob(h, "astart", &t, &n);
+        nvs_close(h);
+    }
+    if (err == ESP_OK && n == sizeof t)
+        s_ast = t;
+    /* загружено, если NVS ответил ОК или «нет записи» */
+    s_ast_loaded = (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND);
+}
+
+static bool rs_ast_save(const astart_t *v) {
+    nvs_handle_t h;
+    if (nvs_open("radon", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_blob(h, "astart", v, sizeof *v);
+    if (err == ESP_OK)
+        err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) {
+        s_ast = *v;
+        s_ast_loaded = true;
+    }
+    return err == ESP_OK;
+}
+
+static int64_t rs_ast_from(void) {
+    rs_ast_load();
+    return astart_from(&s_ast, s_dev_start);
+}
+
+static int rs_ast_patch(char *buf, size_t len, int n, float c_rl, float u_d, bool restricted) {
+    if (n < 0 || (size_t)n >= len) return n;
+    char *p = strstr(buf, "\"assess\":{");
+    if (!p) return n;
+    char *q = strstr(p, "},\"storage\"");
+    if (!q) return n;
+    /* q — закрывающая скобка блока assess */
+
+    char ins[224];
+    char *a;
+    int64_t from = rs_ast_from();
+
+    if (from <= 0) {
+        /* нет выбора — полная замена assess */
+        a = p;
+        snprintf(ins, sizeof ins,
+                 "\"assess\":{\"verdict\":\"unset\",\"choice\":\"none\","
+                 "\"c_rl\":%.1f,\"u_d\":%.2f,\"u_d_eff\":%.2f,\"restricted\":%s",
+                 c_rl, u_d, u_d, restricted ? "true" : "false");
+    } else {
+        /* есть выбор — дописываем choice в существующий assess */
+        a = q;
+        snprintf(ins, sizeof ins,
+                 ",\"choice\":\"%s\",\"choice_from\":%lld",
+                 s_ast.mode == ASTART_OWN ? "own" : "session",
+                 (long long)from);
+    }
+
+    size_t il = strlen(ins);
+    size_t tail = strlen(q) + 1; /* включая нуль-терминатор */
+    size_t new_total = (size_t)(a - buf) + il + tail - 1;
+    if (new_total >= len) return -1;
+    memmove(a + il, q, tail);
+    memcpy(a, ins, il);
+    return (int)new_total;
+}
+
+
 // Формирование JSON-ответа
 static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d, bool restricted) {
     if (!RS_HAVE()) {
@@ -1102,8 +1199,9 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
        чем ждут другие читатели (5 с). Числа те же: test/host/test_hist_agg.c сверяет агрегат с прежними циклами бит в бит. */
     time_t tstart_raw = radon_stats_test_start_locked();
     time_t tend = radon_stats_test_end_locked();
-    /* оценка по умолчанию — всегда с начала сеанса прибора; отметки замера её не двигают и не обрезают */
-    const hist_agg_t *ag = rs_agg_get((time_t)dev_session_window_from(tstart_raw, s_dev_start), s_dev_start ? 0 : tend);
+    /* оценка — только с начала, выбранного пользователем (assess_start.h); без выбора окно прежнее, оценка не считается */
+    time_t cfrom = (time_t)rs_ast_from();
+    const hist_agg_t *ag = rs_agg_get(cfrom ? cfrom : (time_t)dev_session_window_from(tstart_raw, s_dev_start), cfrom || s_dev_start ? 0 : tend);
     if (!ag) {
         return snprintf(buf, len,
             "{\"periods\":{\"d1\":{},\"d7\":{},\"d30\":{},\"d365\":{},\"all\":{}},"
@@ -1134,18 +1232,19 @@ static int radon_stats_json_locked(char *buf, size_t len, float c_rl, float u_d,
 #endif
 
     /* оценка — по окну замера из того же прохода (прежде radon_stats_assess: отдельное чтение файла) */
-    radon_assess_t assess;
+    radon_assess_t assess = {0};
     const hist_agg_win_t *tw = &ag->w[HA_TEST];
-    rs_assess_finish(&assess, tw->sum, tw->points, (time_t)tw->min_ts, (time_t)tw->max_ts, s_dev_start ? 0 : tstart_raw, c_rl, u_d,
-                     restricted);
+    if (cfrom)
+        rs_assess_finish(&assess, tw->sum, tw->points, (time_t)tw->min_ts, (time_t)tw->max_ts, 0, c_rl, u_d,
+                         restricted);
 
     /* наружу — ЭФФЕКТИВНОЕ начало (явная отметка либо первая годная запись истории — из того же прохода,
        прежде radon_stats_test_start_eff: ещё одно чтение), рядом — было ли оно отмечено человеком.
        отметка конца — страница отличает идущий тест от завершённого. */
     time_t mstart = tstart_raw > 0 ? tstart_raw : !s_dev_start ? (time_t)ag->first_ts
-                    : (time_t)(tw->points ? tw->min_ts : s_dev_start);   /* сеанс прибора: первая его точка */
+                    : (time_t)(tw->points && !cfrom ? tw->min_ts : s_dev_start);   /* сеанс прибора: первая его точка */
     bool   texplicit = tstart_raw > 0;
-    time_t wstart = !s_dev_start ? mstart : (tw->points ? tw->min_ts : s_dev_start);  /* начало окна оценки */
+    time_t wstart = cfrom ? (time_t)(tw->points ? tw->min_ts : cfrom) : !s_dev_start ? mstart : (tw->points ? tw->min_ts : s_dev_start);  /* начало окна оценки */
     // Формируем JSON
     return snprintf(buf, len,
         "{\"periods\":{\"d1\":{\"mean\":%.1f,\"points\":%u,\"coverage\":%.2f,\"span\":%u,\"valid\":%s},"
@@ -2122,6 +2221,7 @@ int radon_stats_json(char *buf, size_t len, float c_rl, float u_d, bool restrict
         return rs_stats_maint_json(buf, len);
     }
     int result = radon_stats_json_locked(buf, len, c_rl, u_d, restricted);
+    result = rs_ast_patch(buf, len, result, c_rl, u_d, restricted);   /* выбор начала оценки */
     if (result > 0) result = rs_hist_write_json(buf, len, result);   /* счётчики записи истории (issue #4) */
     radon_stats_unlock();
     return result;
@@ -2162,6 +2262,41 @@ void radon_stats_set_dev_session(int64_t start)
         return; // занято — повторится на следующем опросе прибора
     s_dev_start = start;
     radon_stats_unlock();
+}
+void radon_stats_dev_session_seen(int32_t session, int64_t start) {
+    if (!radon_stats_lock(RS_LOCK_MS_READ)) return;
+    s_ast_sess = session;
+    s_ast_sess_start = start;
+    rs_ast_load();
+    if (s_ast_loaded) {
+        astart_t t = s_ast;
+        if (astart_observe(&t, session, start))
+            rs_ast_save(&t);
+    }
+    radon_stats_unlock();
+}
+
+bool radon_stats_assess_start_set(const char *arg) {
+    if (!radon_stats_lock(RS_LOCK_MS_READ)) return false;
+    astart_t t = { .start = 0, .dev = s_ast_sess_start,
+                   .sess = s_ast_sess, .mode = ASTART_NONE };
+    if (strcmp(arg, "s") == 0) {
+        if (s_dev_start > 0) {
+            t.mode = ASTART_SESSION;
+            t.start = s_dev_start;
+        }
+    } else {
+        char *end;
+        long long v = strtoll(arg, &end, 10);
+        if (end != arg && *end == 0 &&
+            is_valid_time((time_t)v) && v <= (long long)time(NULL)) {
+            t.mode = ASTART_OWN;
+            t.start = v;
+        }
+    }
+    bool ok = t.mode != ASTART_NONE && rs_ast_save(&t);
+    radon_stats_unlock();
+    return ok;
 }
 time_t radon_stats_test_start_eff(void)
 {
@@ -3397,6 +3532,13 @@ static const hist_agg_t *rs_agg_get(time_t t_from, time_t t_to)
                          (int64_t)t_to, (int64_t)time(NULL) };
     if (s_agg_ok && hist_agg_fresh(&s_agg_key, &k)) return &s_agg;
     s_agg_open_err = 0;
+#if CONFIG_RADEX_VARIANT_USB
+    xhs_t it;
+    if (!xh_it_open(filename, INT64_MIN, INT64_MAX, &it)) {
+        s_agg_open_err = errno;   /* ENOENT — файла нет; иное — отказ, не «пусто» */
+        return NULL;
+    }
+#else
     FILE *f = radon_stats_hist_fopen(filename);
     if (!f) {
         s_agg_open_err = errno;   /* ENOENT — файла нет; иное — отказ, не «пусто» */
@@ -3408,17 +3550,24 @@ static const hist_agg_t *rs_agg_get(time_t t_from, time_t t_to)
         fclose(f);
         return NULL;
     }
+#endif
     int64_t t0 = esp_timer_get_time();
     hist_agg_init(&s_agg, k.at, k.t_from, k.t_to);
     uint32_t n = 0;
-    while (fgets(line, sizeof(line), f)) {
-        radon_row_t row;
-        if (radon_csv_parse(line, &row)) {
+#if CONFIG_RADEX_VARIANT_USB
+    radon_row_t row;
+    while (xh_it_next(&it, &row)) if (true)
+#else
+    radon_row_t row;
+    while (fgets(line, sizeof(line), f)) if (radon_csv_parse(line, &row))
+#endif
+        {
             hist_agg_row(&s_agg, (int64_t)row.ts, row.radon, row.w);
             n++;
         }
-    }
+#if !CONFIG_RADEX_VARIANT_USB
     fclose(f);
+#endif
     s_agg_key = k;
     s_agg_ok = true;
     ESP_LOGI(TAG, "/api/stats: история пересчитана за один проход: %u строк, %lld мс", (unsigned)n,

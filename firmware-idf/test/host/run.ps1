@@ -53,6 +53,8 @@ t tes "" test/host/test_e2_sync.c main/radex_archive.c main/hist_merge.c main/ra
 t tex "" test/host/test_e2_xh.c main/hist_merge.c
 # opt2 (review of opt1, P-3): handler bodies cut verbatim from main/web_server.c and main/radon_stats.c, httpd/NVS/heap stubs
 if sh test/host/ws_extract.sh . /tmp/wsx; then t two "" test/host/test_ws_out.c main/hist_merge.c -I/tmp/wsx -Wl,--wrap=fopen -Wl,--wrap=fclose; else f=$((f+1)); fi
+# rc13: USB history readers — cursor against the CSV path, same handler/assess/agg source compiled twice
+if sh test/host/xit_extract.sh . /tmp/xit; then t txit "" test/host/test_xh_it.c main/hist_merge.c main/hist_swap.c main/radex_archive.c main/radex_ekosf.c main/radex_journal_parse.c main/label_utf8.c -std=gnu99 -DCONFIG_RADEX_VARIANT_USB=1 -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Itest/host/stubs -I/tmp/xit; else f=$((f+1)); fi
 echo "C-TESTS: built=$n failed=$f"
 [ $n -gt 0 ] || { echo "FATAL: no C test binary was built (CRLF in the script? gcc missing?)"; exit 99; }
 exit $f
@@ -74,6 +76,8 @@ node "$here/test_archive_ui.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LA
 node "$here/test_page_partial.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_page_csv.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_results_table.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_chosen_start.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
+node "$here/test_chart_start.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_ota_refuse.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_page_poll.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }
 node "$here/test_chart_raf.js" | Out-Host; if ($LASTEXITCODE -ne 0) { $f += $LASTEXITCODE }

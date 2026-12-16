@@ -74,6 +74,18 @@
         </div>
       </div>
 
+      <div class="card astart" id="astart" style="display:none">
+        <div class="astart-head"><span id="astart-info"></span><button type="button" id="astart-change" style="display:none" onclick="astartEdit()">изменить</button></div>
+        <div id="astart-form" style="display:none" onchange="this.dataset.touched='1'">
+          <label class="astart-opt" id="astart-s-row" style="display:none"><input type="radio" name="astart" value="s"><span>с начала сеанса прибора (<span id="astart-s-date"></span>)</span></label>
+          <label class="astart-opt"><input type="radio" name="astart" value="d"><span>своя дата</span></label>
+          <div class="astart-act">
+            <input type="date" id="astart-date" aria-label="Дата начала оценки">
+            <button type="button" class="btn-primary" onclick="astartSave()">Подтвердить</button>
+          </div>
+        </div>
+        <div class="sub" id="astart-err"></div>
+      </div>
       <div class="chart-container">
         <!-- Переключатель величины убран с вкладки «Показаний»: график всегда отображает радон, так как норматив, зона НРБ и
              полоса среднего специфичны для радона и неприменимы к температуре/влажности. Множественный выбор величин доступен
@@ -1932,48 +1944,43 @@
     }
 
     async function loadHistoryRange(from, to) {
-  const params = new URLSearchParams();
-  if (from !== 0) params.append('from', from);
-  if (to !== 0) params.append('to', to);
-  params.append('max', 300);
-
-  const url = `/api/history/range?${params.toString()}`;
-
+  const seq = loadHistoryRange.seq = (loadHistoryRange.seq || 0) + 1;
+  const p = new URLSearchParams();
+  if (from !== 0) p.append('from', from);
+  if (to !== 0) p.append('to', to);
+  p.append('max', 300);
   try {
-    const response = await fetch(url, { cache: 'no-store' });
-    const data = await response.json();
-    /* плата уже отсекла по from; фильтр здесь — вторая линия того же правила */
-    history = { points: historyPointsSince(data.points, from), total: data.total, from: from };
-    drawChart();
-    updateChartNote();
-  } catch (error) {
-    console.error('Ошибка загрузки истории:', error);
+    const r = await fetch(`/api/history/range?${p}`, { cache: 'no-store' });
+    const data = await r.json();
+    if (seq !== loadHistoryRange.seq) return; // устаревший запрос
+    history = { points: historyPointsSince(data.points, from), total: data.total, from };
+  } catch (e) {
+    console.error('loadHistoryRange', e);
+    if (seq !== loadHistoryRange.seq) return;
     history = { points: [] };
-    drawChart();
-    updateChartNote();
   }
+  drawChart();
+  updateChartNote();
 }
-
-
 /* Подпись под графиком относится к данным ГРАФИКА, поэтому обновляется здесь,
    а не в общем цикле опроса: там история диапазона ещё не загружена, и под
    полным графиком стояла надпись «данных пока нет». */
 function updateChartNote() {
   const note = document.getElementById('chart_note');
   if (!note) return;
-  const pts = (history && history.points) ? history.points : [];
-  /* Интервал не зашит числом: сырые точки идут раз в цикл опроса (10-60 мин), а после уплотнения в файле лежат часовые
-   и суточные средние. Указание «раз в 10-60 минут» на уплотнённом участке было бы неверным описанием данных. */
-  note.textContent = pts.length === 0
-    ? 'данных пока нет — первая точка появится, когда прибор пересчитает значение'
-    : (mainHistoryLabel === 'вся история платы' ? 'вся история платы · ' : mainHistoryLabel === 'сеанс прибора' ? 'с начала сеанса прибора · ' : '')
-      /* измерений, а не строк ответа — после уплотнения строка несёт w измерений,
-         а при прореживании (max=300) строк меньше; total считает плата по всему интервалу */
-      + 'Количество измерений: ' + ((history && history.total > 0) ? history.total : historyMeasurements(pts))
-      + medianStepNote(pts) + testSpanNote(pts);
-  renderResultsTable();   /* */
+  const pts = history.points || [];
+  if (!pts.length) {
+    note.textContent = 'данных пока нет — первая точка появится, когда прибор пересчитает значение';
+  } else {
+    let prefix = '';
+    if (mainHistoryLabel === 'вся история платы') prefix = 'вся история платы · ';
+    else if (mainHistoryLabel === 'сеанс прибора') prefix = 'с начала сеанса прибора · ';
+    else if (mainHistoryLabel === 'своя дата') prefix = 'с ' + new Date(history.from * 1000).toLocaleDateString('ru-RU') + ' · ';
+    const cnt = history.total > 0 ? history.total : historyMeasurements(pts);
+    note.textContent = prefix + 'Количество измерений: ' + cnt + medianStepNote(pts) + testSpanNote(pts);
+  }
+  renderResultsTable();
 }
-
 /* Расчёты вкладки «Результаты измерений» — чистые функции (node test/host/test_current_session.js). */
 let mainHistoryLabel = '';
 function historyPointsSince(points, from) {
@@ -2004,41 +2011,59 @@ function medianStepSec(pts) {   /* число нужно и таблице ре�
   d.sort((a, b) => a - b);
   return d[Math.floor(d.length / 2)];
 }
+// реальный шаг с учётом прореживания
+function measStepSec(pts, total) {
+  const m = medianStepSec(pts);
+  if (m > 0 && total > pts.length) return m * pts.length / total;
+  return m;
+}
+// строка для подписи графика
 function medianStepNote(pts) {
-  const s = medianStepSec(pts);
+  const s = measStepSec(pts, history ? history.total : 0);
   return s > 0 ? ' · Интервал между измерениями: ' + formatStepShort(s) : '';
 }
-
 /* среднегодовой диапазон из ответа платы. crit1 = C·[1 + √(U_V² + U_И²)]
    (radon_stats.c, критерий (1)) и есть верхняя граница; полуширина = crit1 − C — та же,
    что «± N» карточки (bandHalfWidth). Чистая функция (node test/host/test_current_session.js). */
 /* Строки таблицы количественных данных. */
 let pageMeanValue = null;   /* среднее, посчитанное drawMeanLine (showMeanCard) */
 function resultsTableData() {
-  const a = (typeof stats === 'object' && stats && stats.assess) ? stats.assess : {};
-  const pts = (typeof history === 'object' && history && history.points) ? history.points : [];
-  const st = (stats && stats.test) ? stats.test.start : 0;
+  const a = stats && stats.assess || {};
+  const pts = history && history.points || [];
+  const st = stats && stats.test ? stats.test.start : 0;
   const last = pts.length ? pts[pts.length - 1].t : 0;
-  const span = (st > 0 && last > st) ? last - st : 0, step = medianStepSec(pts), rg = annualRange(a);
+  const span = st > 0 && last > st ? last - st : 0;
+  const rg = annualRange(a);
+  const total = history && history.total || 0;
+
   const txt = id => (document.getElementById(id) || {}).textContent || '—';
   const r = x => (x === null || x === undefined || !isFinite(x)) ? '—' : String(Math.round(x));
-  /* У температуры и влажности свои количество и интервал — по точкам, где величина есть; если она есть во всех точках,
-   число то же, что у радона (с учётом total платы). */
-  const cnt = (history && history.total > 0) ? String(history.total) : String(historyMeasurements(pts));
-  const colPts = k => pts.filter(p => p && typeof p[k] === 'number' && isFinite(p[k]));
-  const colCount = k => { const q = colPts(k); return q.length === pts.length ? cnt : String(historyMeasurements(q)); };
+  const cnt = total > 0 ? String(total) : String(historyMeasurements(pts));
+  const colPts = k => pts.filter(p => typeof p[k] === 'number' && isFinite(p[k]));
+  const colCount = k => colPts(k).length === pts.length ? cnt : String(historyMeasurements(colPts(k)));
   const fs = x => x > 0 ? formatStepShort(x) : '—';
-  return [
+  const step = measStepSec(pts, total);
+  const colStep = k => { const m = medianStepSec(colPts(k)); return fs(total > pts.length ? m * pts.length / total : m); };
+
+  const dev = a.choice === 'own' ? 0 : deviceSessionOf(stats);
+  const startLabel = stats && stats.test && stats.test.source === 'device' && a.choice !== 'own' ? 'Данные с' : 'Начало теста';
+
+  const rows = [
     ['Текущее значение', txt('radon-last'), txt('temperature'), txt('humidity')],
     ['Среднее значение', r(pageMeanValue)],
     ['Среднегодовой диапазон (оценка)', rg ? `${r(rg.center)} ± ${r(rg.half)}` : '—'],
     ['Нижняя граница диапазона', rg ? `${r(rg.lower)} (не менее 0)` : '—'],
     ['Верхняя граница диапазона', rg ? r(rg.upper) : '—'],
     ['Нормативный уровень', r(a.c_rl)],
-    ['Продолжительность теста', formatTestDuration(span)],   /* */
-    [(stats && stats.test && stats.test.source === 'device') ? 'Начало сеанса прибора' : 'Начало теста', st > 0 ?new Date(st * 1000).toLocaleString('ru-RU', {dateStyle: 'short', timeStyle: 'short'}) : '—'],
+    ['Продолжительность теста', formatTestDuration(span)],
+  ];
+  if (dev > 0) rows.push(['Начало сеанса прибора', new Date(dev * 1000).toLocaleDateString('ru-RU')]);
+  rows.push(
+    [startLabel, st > 0 ? new Date(st * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : '—'],
     ['Количество измерений', cnt, colCount('c'), colCount('h')],
-    ['Интервал измерений', fs(step), fs(medianStepSec(colPts('c'))), fs(medianStepSec(colPts('h')))]];
+    ['Интервал измерений', fs(step), colStep('c'), colStep('h')]
+  );
+  return rows;
 }
 function renderResultsTable() {
   const body = document.getElementById('results-table-body');
@@ -2357,16 +2382,20 @@ window.gotoMethod = gotoMethod;
    Кнопок больше нет, осталась одна задача — загрузить историю целиком; отсюда
    и новое имя. Пустой querySelectorAll и подсветка активной кнопки удалены как
    мёртвый код. */
-async function loadInitialHistory() {
-  /* с начала ИДУЩЕГО замера (та же currentSessionFrom, что у «Графиков»),
-     а не вся история флеш: иначе среднее и число измерений смешивали прежние замеры. */
-  if (!testsCacheLoaded && typeof multiLoadTestsList === 'function') await multiLoadTestsList();
-  const cs = currentSessionFrom(testsCache, Math.floor(Date.now() / 1000));
-  mainHistoryLabel = cs.label;
-  loadHistoryRange(cs.from, 0);
-  /* окно графика здесь не выбирается; произвольный интервал — на «Графиках». */
+// определение начала отчёта по оценке
+function mainStartOf(cs, st) {
+  const a = st && st.assess;
+  if (a && a.choice_from > 0) {
+    return { from: a.choice_from, label: a.choice === 'own' ? 'своя дата' : 'сеанс прибора' };
+  }
+  return cs;
 }
-
+async function loadInitialHistory() {
+  if (!testsCacheLoaded && typeof multiLoadTestsList === 'function') await multiLoadTestsList();
+  const m = mainStartOf(currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)), statsData);
+  mainHistoryLabel = m.label;
+  loadHistoryRange(m.from, 0);
+}
 /* Цвета графика берутся из тех же токенов темы, что и вся страница. Раньше они
    были зашиты литералами в коде рисования: смена темы меняла таблицу и карточки,
    а график оставался прежним — расхождение, которое никто не заметил бы до первой
@@ -2551,6 +2580,40 @@ function boxesOverlap(a, b) {
    avoidBox теперь тоже принимает массив — «Графики» дополнительно передают прямоугольник HTML-кнопки полноэкранного
    режима (она — DOM-элемент поверх canvas, обычный avoidBox-механизм её не видел вообще, кнопка и плашка рисовались
    независимо и перекрывались в правом верхнем углу). */
+// количество измерений за показанный период; null, пока точное число ещё не получено
+function multiPeriodCount(list, range, locked) {
+  let n = 0;
+  for (const s of list) {
+    const pts = s.points;
+    if (!pts || !pts.length) continue; // пустой ряд пропускаем
+    const inside = (!range || !locked) ? pts.length : pts.filter(p => p.t >= range.min && p.t <= range.max).length;
+    if (inside === 0) continue; // ни одной точки в окне
+    if (!(s.total > 0)) { n += inside; continue; } // ряд из файла, не прорежен
+    if (inside === pts.length) { n += s.total; continue; } // весь ряд в окне, используем total
+    const from = Math.max(Math.floor(range.min), s.from || 0); // начало окна с учётом ряда
+    let to = Math.ceil(range.max); // конец окна
+    if (s.to > 0) to = Math.min(to, s.to); // ограничиваем правой границей ряда
+    const key = from + ':' + to;
+    if (s.cntAsked !== key) { // ещё не запрашивали или окно изменилось
+      s.cntAsked = key;
+      clearTimeout(s.cntTimer);
+      s.cntTimer = setTimeout(async () => { // отложенный запрос точного total
+        try {
+          const r = await fetch('/api/history/range?max=1&from=' + from + '&to=' + to, { cache: 'no-store' });
+          if (!r.ok) return;
+          const d = await r.json();
+          if (s.cntAsked !== key || !(d.total >= 0)) return; // устаревший ответ
+          s.cntKey = key;
+          s.cntN = d.total;
+          multiRedraw();
+        } catch (e) {}
+      }, 400);
+    }
+    if (s.cntKey !== key) return null; // точное число ещё не получено
+    n += s.cntN;
+  }
+  return n;
+}
 function drawMeanPlaque(ctx, mean, absError, relErr, count, geom, color, opts) {
   opts = opts || {};
   const showCount = opts.showCount !== false;
@@ -3347,14 +3410,14 @@ function multiRedraw() {
           const note = useMethod ? null
             : (minD ? `интервал по методике — с ${minD} сут теста`
                     : 'интервал по методике пока недоступен');
+          const nPeriod = multiPeriodCount(visibleSeries, visibleRange, viewLocked);
           meanBadgeBox = drawMeanPlaque(multiCtx, plaqueVal,
-            (relTot === null ? null : plaqueVal * relTot), relTot, wtot,
+            (relTot === null ? null : plaqueVal * relTot), relTot, nPeriod,
             { width, rightMargin: PADR, topMargin: PADT }, C.mean,
-            { avoidBox: fsBtnBox, note: note,
+            { avoidBox: fsBtnBox, note: note, showCount: nPeriod !== null,
               label: useMethod ? 'расчётная среднегодовая' : 'среднее' });
         }
       }
-
       /* Полоса строится функцией confidenceBand(): для каждой точки берётся UV(t) по её длительности от начала теста,
          поэтому интервал сужается со временем. Ряд — тот, для которого плата посчитала заключение (не слитые точки всех
          видимых рядов: у них разные начала, и общая полоса ничего бы не значила). Точка отсчёта — `from` из ответа платы:
@@ -3455,7 +3518,7 @@ function multiBindPresets() {
   for (const b of presets.querySelectorAll('button[data-span]')) {
     b.addEventListener('click', async () => {
       const whole = b.dataset.span !== 'session';
-      if (deviceSessionFrom > 0 && whole !== multiWholeHistory) {
+      if ((deviceSessionFrom > 0 || ownStartOf() > 0) && whole !== multiWholeHistory) {
         multiWholeHistory = whole;
         if (series.some(s => s.name === 'текущая сессия') && window.multiAddBoardHistory) {
           await window.multiAddBoardHistory();
@@ -3520,42 +3583,68 @@ function currentSessionFrom(tests, nowSec, devFrom = (typeof deviceSessionFrom =
 let deviceSessionFrom = 0;   /* эпоха начала сеанса прибора; 0 — неизвестно */
 let multiWholeHistory = false; /* на «Графиках» выбран другой период — ряд грузится с начала истории */
 
-/* с какого from грузить ряд «текущая сессия» на графике */
-function boardSeriesFrom(cs) {
-  if (multiWholeHistory && cs.label === 'сеанс прибора') return 0;
-  return cs.from;
+// своя дата начала оценки
+function ownStartOf() {
+  const st = typeof statsData !== 'undefined' ? statsData : null;
+  if (st && st.assess && st.assess.choice === 'own' && st.assess.choice_from > 0) return st.assess.choice_from;
+  return 0;
 }
 
-/* чистая: dev_start из stats, если source === 'device', иначе 0 */
+// с какого from грузить ряд «текущая сессия»
+function boardSeriesFrom(cs) {
+  const own = ownStartOf();
+  if (multiWholeHistory && (own > 0 || cs.label === 'сеанс прибора')) return 0;
+  return own > 0 ? own : cs.from;
+}
+
+// подпись ряда на доске
+function boardLabelOf(cs) {
+  const f = boardSeriesFrom(cs);
+  const own = ownStartOf();
+  if (own > 0 && f === own) return 'своя дата';
+  return f > 0 ? cs.label : 'вся история платы';
+}
+
+// дата начала сеанса прибора
 function deviceSessionOf(st) {
   if (st && st.test && st.test.source === 'device' && st.test.dev_start > 0) return st.test.dev_start;
   return 0;
 }
 
-/* показать/скрыть пресет «session» и переставить aria-pressed */
+// показ/скрытие пресета «сеанс»
 function showSessionPreset(from) {
   const btn = document.querySelector('#multi-presets button[data-span="session"]');
   if (!btn) return;
+  const own = ownStartOf();
+  const d = new Date(own * 1000);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  btn.textContent = own > 0 ? 'С ' + dd + '.' + mm : 'Сеанс прибора';
+  if (own > 0) from = own;
   btn.hidden = !(from > 0);
-  /* сеанс активен — подсвечиваем session */
   if (from > 0 && !multiWholeHistory) {
-    document.querySelectorAll('#multi-presets button').forEach(b => { b.setAttribute('aria-pressed', String(b === btn)); });
+    document.querySelectorAll('#multi-presets button').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
   }
-  /* сеанс сброшен — pressed уходит на «все», остальные false */
   if (from <= 0 && btn.getAttribute('aria-pressed') === 'true') {
     const all = document.querySelector('#multi-presets button[data-span="all"]');
-    document.querySelectorAll('#multi-presets button').forEach(b => { b.setAttribute('aria-pressed', String(b === all)); });
+    document.querySelectorAll('#multi-presets button').forEach(b => b.setAttribute('aria-pressed', String(b === all)));
   }
 }
 
-/* сброс на приборе меняет from — всё перечитывается */
+// текущая дата выбора «своё»
+let mainChoiceFrom = 0;
+
+// применение сеанса прибора к панели
 function applyDeviceSession(st) {
   const from = deviceSessionOf(st);
-  if (from === deviceSessionFrom) return;
+  const cf = (st && st.assess && st.assess.choice_from > 0) ? st.assess.choice_from : 0;
+  if (from === deviceSessionFrom && cf === mainChoiceFrom) return;
+  const devChanged = from !== deviceSessionFrom;
   deviceSessionFrom = from;
+  mainChoiceFrom = cf;
   showSessionPreset(from);
   if (testsCacheLoaded) loadInitialHistory();
-  if (series.some(s => s.name === 'текущая сессия') && typeof window.multiAddBoardHistory === 'function') {
+  if (series.some(s => s.name === 'текущая сессия') && typeof window.multiAddBoardHistory === 'function' && (devChanged || boardSeriesFrom(currentSessionFrom(testsCache, Math.floor(Date.now() / 1000))) !== boardSessionFrom)) {
     window.multiAddBoardHistory();
   }
   renderTestsPanel();
@@ -3597,7 +3686,7 @@ async function multiLoadTestsList() {
   }
   /* то же для «Результатов измерений» */
   if (typeof history === 'object' && history && typeof history.from === 'number'
-      && currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)).from !== history.from) {
+      && mainStartOf(currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)), statsData).from !== history.from) {
     loadInitialHistory();
   }
 }
@@ -3607,35 +3696,33 @@ function multiBind() {
   /* История платы приходит JSON-ом, а не CSV: прежняя версия отдавала текст
      ответа в разборщик CSV, и серия всегда получалась пустой. Точки берём
      из разобранного ответа напрямую. */
+  // добавление ряда с платы; поздний ответ старого запроса не возвращает старый ряд
   async function multiAddFromBoard(name, from, to) {
+    const all = multiAddFromBoard.seq || (multiAddFromBoard.seq = {});
+    const seq = all[name] = (all[name] || 0) + 1; // инкремент последовательности для отмены старых ответов
     const q = ['max=1000'];
     if (from) q.push('from=' + from);
     if (to) q.push('to=' + to);
     try {
-      const response = await fetch('/api/history/range?' + q.join('&'), {cache: 'no-store'});
+      const response = await fetch('/api/history/range?' + q.join('&'), { cache: 'no-store' });
       if (!response.ok) throw new Error('плата ответила ' + response.status);
       const data = await response.json();
-      /* та же смена, что в multiFetchTestPoints — c/h больше не
-         отбрасываются. */
-      const pts = (data.points || [])
-        .filter(p => p && p.r !== null && isFinite(p.r))
-        .map(p => ({t: p.t, r: p.r,
-                    c: (p.c !== null && p.c !== undefined && isFinite(p.c)) ? p.c : null,
-                    h: (p.h !== null && p.h !== undefined && isFinite(p.h)) ? p.h : null}));
-      if (!pts.length) {
-        multiPutSeries({name: name, points: [], visible: true, error: 'за этот интервал записей нет'});
-      } else {
-        multiPutSeries({name: name, points: pts, visible: true, error: ''});
-      }
+      if (all[name] !== seq) return; // новый запрос уже запущен, отбрасываем старый
+      const pts = (data.points || []).filter(p => p && p.r !== null && isFinite(p.r)).map(p => ({ // нормализуем точки
+        t: p.t,
+        r: p.r,
+        c: (p.c !== null && p.c !== undefined && isFinite(p.c)) ? p.c : null,
+        h: (p.h !== null && p.h !== undefined && isFinite(p.h)) ? p.h : null
+      }));
+      multiPutSeries({ name: name, points: pts, visible: true, error: pts.length ? '' : 'за этот интервал записей нет', total: data.total, from: from, to: to });
     } catch (error) {
-      /* Молчать нельзя: человек ждёт данные, которых не будет. */
-      multiPutSeries({name: name, points: [], visible: true, error: 'не удалось получить: ' + error.message});
+      if (all[name] !== seq) return; // устаревший сбой, игнорируем
+      multiPutSeries({ name: name, points: [], visible: true, error: 'не удалось получить: ' + error.message });
     }
     multiUpdateLegend();
     multiUpdateStats();
     multiRedraw();
   }
-
   /* кнопка «Вся история платы» стала строкой панели «Замеры». */
 
   /* при открытии вкладки показываем текущую сессию сразу. Пустой холст
@@ -3973,7 +4060,8 @@ function multiTimeLabel(d, spanSec) {
   const ddmm = p2(d.getDate()) + '.' + p2(d.getMonth() + 1);
   if (spanSec <= 6 * 3600) return hhmm;
   if (spanSec <= 2 * 86400) return ddmm + ' ' + hhmm;
-  if (spanSec <= 60 * 86400) return ddmm;
+  /* окно короче полугода — дд.мм: подписи мм.гггг на пяти делениях повторялись бы */
+  if (spanSec <= 183 * 86400) return ddmm;
   if (spanSec <= 2 * 365 * 86400) return p2(d.getMonth() + 1) + '.' + d.getFullYear();
   return String(d.getFullYear());
 }
@@ -4115,7 +4203,7 @@ function multiShowTooltip(clientX, clientY, lines) {
   /* Имя ряда — короткое (метка замера), а при единственном ряде его нет вовсе: цветной квадратик и так говорит, о каком
    ряде речь. Полное имя («замер 05.08.2025, 00:55:05») не влезало, и подсказка обрывалась. */
   const shortName = n => {
-    if (n === 'текущая сессия') { const cs = currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)); return boardSeriesFrom(cs) === cs.from ? cs.label : 'вся история платы'; }
+    if (n === 'текущая сессия') return boardLabelOf(currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)));
     const rows = (typeof testsPanelRows === 'function') ? testsPanelRows() : [];
     const row = rows.find(r => r.seriesName === n);
     return row ? row.title : n;
@@ -4470,7 +4558,7 @@ function drawChart() {
      граница улетает (UV(4 сут)=1,25 даёт +128 %), и без потолка сами показания
      сплющились бы в полоску у нижнего края. */
   let confBand = [];
-  if (currentRow === 'radon') {
+  if (currentRow === 'radon' && !(stats && stats.assess && stats.assess.verdict === 'unset')) {
     const asx = (stats && stats.assess) ? stats.assess : null;
     const uD = (asx && isFinite(asx.u_d_eff) && asx.u_d_eff > 0) ? asx.u_d_eff : 0.3;
     const tStart = (stats && stats.test) ? stats.test.start : 0;
@@ -4908,7 +4996,7 @@ function verdictFacts(a) {
       return d.toLocaleDateString('ru-RU') + ' ' +
         d.toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
     };
-    rows.push((!a.from && typeof stats === 'object' && stats && stats.test && stats.test.source === 'device' ? 'Начало сеанса прибора: ' : 'Начало теста: ') + fmt(from));
+    rows.push((!a.from && typeof stats === 'object' && stats && stats.test && stats.test.source === 'device' && !(stats.assess && stats.assess.choice === 'own') ? 'Данные с: ' : 'Начало теста: ') + fmt(from));
     /* конец теста конкретной датой и продолжительность в СУТКАХ —
        по ним человек находит строку в таблице UV(t)/Kp(t); «мес/сут/ч» остаётся
        рядом как привычная форма. */
@@ -4959,12 +5047,125 @@ function fillMethodTableVals(a) {
     `Заданные значения: инструментальная неопределённость ${ud} %, норматив ${a.c_rl} Бк/м³.`;
 }
 
+// флаг режима редактирования даты начала
+let astartEditing = false;
+
+// разбор значения input[type=date] в epoch-секунды локального полуночного момента
+function astartParseDate(v, nowSec) {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return 0;
+  const ms = new Date(v + 'T00:00').getTime();
+  if (!Number.isFinite(ms)) return 0;
+  const sec = Math.floor(ms / 1000);
+  return sec > nowSec ? 0 : sec;
+}
+
+// чистая функция: эффективная точка отсчёта для серии
+function astartViewFrom(a, src, label) {
+  // пользовательский замер или не-сессия — берём как есть
+  if (src.seriesName !== 'текущая сессия' || label === 'текущий замер') return src.fromMin || 0;
+  // начало не выбрано — оценки нет
+  if (!a || !(a.choice_from > 0)) return -1;
+  return Math.max(src.fromMin || 0, a.choice_from);
+}
+
+// отрисовка блока вопроса о дате начала оценки
+function renderAstart(a) {
+  const container = document.getElementById('astart');
+  if (!container) return;
+  const unset = a.verdict === 'unset';
+  const assessEl = document.getElementById('assessment');
+  if (assessEl) assessEl.style.display = unset ? 'none' : '';
+  const verdictEl = document.getElementById('verdict_card');
+  if (verdictEl) verdictEl.style.display = unset ? 'none' : '';
+  const tab = document.getElementById('data-content');
+  if (tab) tab.classList.toggle('astart-unset', unset && a.choice !== undefined);
+  if (a.choice === undefined) { container.style.display = 'none'; return; }
+  container.style.display = '';
+  const chosen = a.choice_from > 0;
+  const form = document.getElementById('astart-form');
+  const btn = document.getElementById('astart-change');
+  form.style.display = (!chosen || astartEditing) ? '' : 'none';
+  btn.style.display = (chosen && !astartEditing) ? '' : 'none';
+  const quiet = chosen && !astartEditing;
+  container.classList.toggle('quiet', quiet);
+  const info = document.getElementById('astart-info');
+  info.textContent = quiet
+    ? 'Оценка по методу с ' + new Date(a.choice_from * 1000).toLocaleDateString('ru-RU') + ' ·'
+    : 'С какой даты считать оценку по методу?';
+  // строка «начало сеанса» видна только если дата сеанса известна
+  const sRow = document.getElementById('astart-s-row');
+  sRow.style.display = deviceSessionFrom > 0 ? '' : 'none';
+  if (deviceSessionFrom > 0) {
+    document.getElementById('astart-s-date').textContent =
+      new Date(deviceSessionFrom * 1000).toLocaleDateString('ru-RU');
+  }
+  // предвыбор, пока пользователь сам ничего не нажал
+  if (!form.dataset.touched) {
+    form.querySelector('input[value="' + (deviceSessionFrom > 0 ? 's' : 'd') + '"]').checked = true;
+  }
+}
+
+// вход в режим редактирования
+function astartEdit() {
+  astartEditing = true;
+  document.getElementById('astart-form').style.display = '';
+  document.getElementById('astart-change').style.display = 'none';
+  document.getElementById('astart').classList.remove('quiet');
+  document.getElementById('astart-info').textContent = 'С какой даты считать оценку по методу?';
+}
+// сохранение выбранного варианта на плату
+async function astartSave() {
+  const err = document.getElementById('astart-err');
+  err.textContent = '';
+  const radio = document.querySelector('input[name="astart"]:checked');
+  if (!radio) { err.textContent = 'Выберите вариант'; return; }
+  let body;
+  if (radio.value === 's') {
+    // начало сеанса прибора
+    if (!(deviceSessionFrom > 0)) { err.textContent = 'Начало сеанса прибора неизвестно'; return; }
+    body = 'as s';
+  } else {
+    // своя дата
+    const t = astartParseDate(document.getElementById('astart-date').value, Math.floor(Date.now() / 1000));
+    if (!t) { err.textContent = 'Укажите дату не позже сегодняшней'; return; }
+    body = 'as ' + t;
+  }
+  try {
+    const r = await fetch('/api/test', { method: 'POST', body });
+    if (!r.ok) { err.textContent = 'Плата не приняла дату (' + r.status + ')'; return; }
+  } catch (e) {
+    err.textContent = 'Нет связи с платой';
+    return;
+  }
+  astartEditing = false;
+  assessViewKey = '';
+  assessViewData = null;
+  assessFromViewSoon();
+  const form = document.getElementById('astart-form');
+  if (form) form.style.display = 'none';
+  err.textContent = '';
+  try {
+    const r2 = await fetch('/api/stats', { cache: 'no-store' });
+    if (r2.ok) {
+      const s = await r2.json();
+      if (s && s.assess) {
+        stats = s;
+        statsData = s;
+        applyDeviceSession(s);
+        applyAssess(s.assess, false);
+      }
+    }
+  } catch (_) { /* игнор */ }
+  updateAllData();
+}
 /* Единственный отрисовщик заключения. Пишет ОБЕ карточки: #assessment
    («Показания») и #verdict_card («Метод»). source=true — оценка по выбранному
    интервалу истории, false — текущий замер. */
 function applyAssess(a, source) {
   const card = document.getElementById('assessment');
   if (!card || !a) return;
+  if (!source) renderAstart(a);
+  if (a.verdict === 'unset') { updateAnnualCard(a); renderResultsTable(); updateLevels(); return; }   /* начало оценки не выбрано */
   const w = verdictWords(a);
 
   card.className = `assessment-card ${a.verdict}`;
@@ -5062,7 +5263,7 @@ function assessViewSource() {
     /* заключение по текущему замеру не начинается раньше его start */
     const cs = currentSessionFrom(testsCache, Math.floor(Date.now() / 1000));
     const from = boardSeriesFrom(cs);
-    return { start: 0, fromMin: from, name: from > 0 ? cs.label : 'история платы',
+    return { start: 0, fromMin: from, name: from > 0 ? boardLabelOf(cs) : 'история платы',
              seriesName: boardRow.seriesName };
   }
   return null;
@@ -5080,9 +5281,15 @@ async function assessFromView() {
       return;
     }
 
+    const astartMin = astartViewFrom(typeof statsData === 'object' && statsData ? statsData.assess : null, src, currentSessionFrom(testsCache, Math.floor(Date.now() / 1000)).label);
+    if (astartMin < 0) {
+      assessViewKey = ''; assessViewData = null;
+      out.textContent = 'оценка по методу появится после выбора даты начала (вкладка с показаниями)';
+      return;
+    }
     if (!visibleRange) return;
 
-    const from = Math.max(Math.floor(visibleRange.min), src.fromMin || 0);   /* */
+    const from = Math.max(Math.floor(visibleRange.min), astartMin);   /* не раньше выбранного начала оценки */
     const to = Math.ceil(visibleRange.max);
 
     if (!isFinite(from) || !isFinite(to) || to <= from) return;
@@ -5490,8 +5697,8 @@ function testsPanelRows() {
     rows.push({
       key: 'board',
       seriesName: 'текущая сессия',
-      title: multiWholeHistory ? 'вся история платы' : 'сеанс прибора',
-      when: multiWholeHistory ? 'все записи флеш' : 'с ' + new Date(dev * 1000).toLocaleString('ru-RU'),
+      title: multiWholeHistory ? 'вся история платы' : (ownStartOf() > 0 ? 'своя дата' : 'сеанс прибора'),
+      when: multiWholeHistory ? 'все записи флеш' : 'с ' + new Date((ownStartOf() || dev) * 1000).toLocaleString('ru-RU'),
       meta: '',
       start: 0,
       active: false,
@@ -5516,8 +5723,8 @@ function testsPanelRows() {
     rows.push({
       key: 'board',
       seriesName: 'текущая сессия',
-      title: running ? (running.label ? 'текущий замер · ' + running.label : 'текущий замер') : 'вся история платы',
-      when: running ? new Date(running.start * 1000).toLocaleString('ru-RU') : 'все записи флеш',
+      title: running ? (running.label ? 'текущий замер · ' + running.label : 'текущий замер') : (ownStartOf() > 0 && !multiWholeHistory ? 'своя дата' : 'вся история платы'),
+      when: running ? new Date(running.start * 1000).toLocaleString('ru-RU') : (ownStartOf() > 0 && !multiWholeHistory ? 'с ' + new Date(ownStartOf() * 1000).toLocaleString('ru-RU') : 'все записи флеш'),
       meta: running ? `${running.points} изм · ${testsFormatSpan(running.span_sec)} · идёт сейчас` : '',
       start: 0,
       active: false,
@@ -5861,7 +6068,7 @@ async function methodTick() {
       btnFinish.disabled = !canFinish;
       btnFinish.title = canFinish
         ? (statsData.test.source === 'device'
-            ? 'Закрыть замер: он сохранится в списке; оценка по умолчанию продолжает считаться с начала сеанса прибора'
+            ? 'Закрыть замер: он сохранится в списке; оценка по методу считается с выбранной вами даты начала'
             : 'Закрыть тест: данные останутся, заключение перестанет меняться')
         : (finished ? 'Тест уже завершён' : 'Измерений ещё нет');
     }
@@ -5878,7 +6085,7 @@ async function methodTick() {
 function startConfirmMessage(t) {
   t = t || {};
   if (t.source === 'device') {
-    return 'Начать замер с текущего момента? Оценка по умолчанию по-прежнему считается с начала сеанса прибора; замер смотрите отдельной строкой в списке «Предыдущие тесты» на вкладке «Графики».';
+    return 'Начать замер с текущего момента? Оценка по методу по-прежнему считается с выбранной вами даты начала; замер смотрите отдельной строкой в списке «Предыдущие тесты» на вкладке «Графики».';
   }
   const already = !!t.started && !t.finished;
   const since = already && t.start ? new Date(t.start * 1000).toLocaleString('ru-RU') : '';

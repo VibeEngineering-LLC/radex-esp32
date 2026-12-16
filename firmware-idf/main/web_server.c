@@ -29,6 +29,9 @@
 #include "xlog.h"/* Э1: /api/journal.csv, поля /api/system */
 #include "ota_update.h"/* POST /api/ota */
 #include "hist_out.h"/* -opt1 (F2, F3): потоковая выдача истории */
+#if CONFIG_RADEX_VARIANT_USB
+#include "xh_it.h"
+#endif
 #include <nvs.h>
 
 #include <esp_http_server.h>
@@ -1130,6 +1133,9 @@ static esp_err_t handle_test_ctl(httpd_req_t *req)
         ok = radon_stats_reset();
         if (!ok) err = "хранилище недоступно";
         ESP_LOGW(TAG, "история показаний СТЁРТА оператором (%s)", ok ? "успешно" : "ошибка");
+    } else if (strncmp(body, "as ", 3) == 0) {   /* начало оценки по методу: "as s" или "as <эпоха>" */
+        ok = radon_stats_assess_start_set(body + 3);
+        if (!ok) err = "дата начала не принята";
     } else {
         err = "неизвестная команда";
     }
@@ -1164,7 +1170,9 @@ static esp_err_t handle_test_ctl(httpd_req_t *req)
 static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
 {
     // Буфер для строки из файла (128 байт)
+#if !CONFIG_RADEX_VARIANT_USB
     static char line[128];   /* static безопасен только пока httpd однопоточный, см. шапку файла */
+#endif
     
     /* Параметры запроса. Разбор ОБЯЗАН идти по коду возврата, а не по длине
        буфера, и в СВОЙ буфер, а не в общий с чтением файла. При запросе «?from=…&max=300»
@@ -1195,7 +1203,12 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     }
     
     // Открываем файл
+#if CONFIG_RADEX_VARIANT_USB
+    xhs_t it;
+    bool f = xh_it_open(radon_stats_file(), from, to == 0 ? INT64_MAX : to, &it);   /* false + errno — как NULL у fopen */
+#else
     FILE *f = radon_stats_hist_fopen(radon_stats_file());
+#endif
     if (!f && (errno != ENOENT || radon_stats_mount_error() != 0)) {   /* отказ открытия — не «пусто» */
         httpd_resp_set_type(req, "application/json");
         httpd_resp_set_status(req, "503 Service Unavailable");
@@ -1209,8 +1222,12 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     }
     // первый проход — rows (строки файла в интервале) и total (сумма весов); логика — hist_out.h
     long total = 0;
+#if CONFIG_RADEX_VARIANT_USB
+    int rows = hist_range_count_it(xh_it_next, &it, from, to, &total);
+#else
     int rows = hist_range_count(f, line, sizeof(line), radon_csv_parse, from, to, &total);
     fclose(f);
+#endif
     if (rows < 0) {
         // ошибка чтения — обрыв без ответа, а не «целый» JSON с заниженным rows
         ESP_LOGW(TAG, "график: ошибка чтения файла истории (первый проход), ответ оборван");
@@ -1223,7 +1240,11 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
         return httpd_resp_send(req, empty_resp, strlen(empty_resp));
     }
     int step = hist_range_step(rows, max);   // шаг прореживания — по СТРОКАМ
+#if CONFIG_RADEX_VARIANT_USB
+    f = xh_it_open(radon_stats_file(), from, to == 0 ? INT64_MAX : to, &it);
+#else
     f = radon_stats_hist_fopen(radon_stats_file());
+#endif
     if (!f && (errno != ENOENT || radon_stats_mount_error() != 0)) {   /* отказ открытия — не «пусто» */
         httpd_resp_set_type(req, "application/json");
         httpd_resp_set_status(req, "503 Service Unavailable");
@@ -1242,8 +1263,12 @@ static esp_err_t handle_history_range_body(httpd_req_t *req, uint32_t gen0)
     hout_t o;
     hout_init(&o, ws_send_chunk, req, chunk, sizeof(chunk));
     httpd_resp_set_type(req, "application/json");
+#if CONFIG_RADEX_VARIANT_USB
+    int sent = hist_range_emit_it(xh_it_next, &it, from, to, max, rows, total, step, &o, pt, sizeof(pt));
+#else
     int sent = hist_range_emit(f, line, sizeof(line), radon_csv_parse, from, to, max, rows, total, step, &o, pt, sizeof(pt));
     fclose(f);
+#endif
     if (sent < 0) {
         // ошибка чтения второго прохода (-2) обрывает ответ так же, как отказ отправки — без закрытия JSON
         ESP_LOGW(TAG, "график: %s (отправок %u), ответ оборван", sent == -2 ? "ошибка чтения файла" : "клиент не принял данные", o.calls);

@@ -557,6 +557,9 @@ static void dev_session_update(const radex_current_t *c)
     }
 
     radon_stats_set_dev_session(s_sess_unix);
+    // выбор начала оценки снимается по смене сеанса; начало отдаётся, только когда оно уже прочитано для этого сеанса
+    bool same = s_sess_key.have && s_sess_key.session == c->session && s_sess_key.sessions == c->sessions;
+    radon_stats_dev_session_seen(c->session, same ? s_sess_unix : 0);
 }
 // ── Главная задача ───────────────────────────────────────────────────────
 static void radex_usb_task(void *arg)

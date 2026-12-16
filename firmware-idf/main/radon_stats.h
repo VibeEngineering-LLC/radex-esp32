@@ -213,6 +213,9 @@ time_t radon_stats_test_start(void);
 
 /* Начало текущего сеанса измерений прибора (эпоха платы, 0 — неизвестно); без явной отметки замера — начало окна оценки. */
 void   radon_stats_set_dev_session(int64_t start);
+/* Начало оценки по методу выбирает пользователь (assess_start.h): arg — "s" или эпоха; seen — номер и начало сеанса прибора. */
+bool   radon_stats_assess_start_set(const char *arg);
+void   radon_stats_dev_session_seen(int32_t session, int64_t start);
 
 /* ЭФФЕКТИВНОЕ начало замера. Явная отметка (кнопка «Новый замер»)
    имеет приоритет; без неё возвращает метку ПЕРВОЙ записи истории — замер идёт

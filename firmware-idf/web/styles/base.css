@@ -394,3 +394,18 @@ td:first-child{white-space:nowrap}
 .mc-off{opacity:.6;font-style:italic;white-space:normal}
 .mc-total{margin-top:var(--sp-3);font-size:var(--fs-xs);font-weight:600}
 .mc-note{margin-top:var(--sp-2);font-size:var(--fs-xs);opacity:.7}
+.astart-head{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px}
+#astart-info{font-size:var(--fs-sm);font-weight:600}
+.card.astart.quiet{background:none;padding:0 12px}
+.astart.quiet #astart-info{font-weight:400;font-size:var(--fs-xs);color:var(--dim)}
+#astart-change{background:none;border:0;padding:0 2px;min-height:32px;font-size:var(--fs-xs);color:var(--dim);text-decoration:underline}
+#astart-change:hover{background:none;color:var(--ink);text-decoration:underline}
+.astart-opt{display:flex;align-items:center;gap:10px;min-height:38px;margin:0;color:var(--ink);font-size:var(--fs-sm);cursor:pointer}
+.astart-opt input{width:18px;height:18px;min-height:0;padding:0;margin:0;flex:none;accent-color:var(--accent);cursor:pointer}
+.astart-act{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-1)}
+.astart-act input[type=date]{width:auto;min-width:0;min-height:36px;padding:6px 10px;font-size:var(--fs-md);color-scheme:dark}
+#astart-form:not(:has(input[value=d]:checked)) #astart-date{display:none}
+#astart-err:not(:empty){margin-top:6px}
+.astart-unset :is(#radon-annual,#radon-annual-unc,#radon-annual-unit){display:none}
+.astart-unset #radon-annual-note{font-size:var(--fs-sm) !important}
+.astart-unset #radon-annual-note::after{content:"выберите дату начала"}

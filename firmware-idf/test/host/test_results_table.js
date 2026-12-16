@@ -4,12 +4,13 @@ const fs = require('fs'), path = require('path');
 const src = fs.readFileSync(process.argv[2] || path.join(__dirname, '../../web/index.src.html'), 'utf8');
 function grab(name) { const i = src.indexOf('function ' + name + '('); let k = src.indexOf('{', i), d = 0;
   for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; } return src.slice(i, k + 1); }
-const body = ['historyWeight', 'historyMeasurements', 'medianStepSec', 'formatStepShort', 'resultsTableData'].map(grab).join('\n');
+const body = ['historyWeight', 'historyMeasurements', 'medianStepSec', 'measStepSec', 'deviceSessionOf', 'formatStepShort', 'resultsTableData'].map(grab).join('\n');
 const run = new Function('stats', 'history', 'document', 'annualRange', 'formatTestDuration', 'pageMeanValue', body + '\nreturn resultsTableData();');
 const doc = { getElementById: () => ({ textContent: '1' }) };
+/* 13 точек — прореженная выдача 4000 измерений с шагом 10 мин */
 const pts = [];
-for (let i = 0; i < 12; i++) pts.push({ t: 1796497630 + i * 600, r: 80, c: i < 6 ? 25 : null, h: i % 2 ? 40 : null });
-pts[11].h = null; pts.push({ t: 1796497630 + 12 * 600, r: 80, c: 25, h: 41 });
+for (let i = 0; i < 12; i++) pts.push({ t: 1796497630 + i * 184615, r: 80, c: i < 6 ? 25 : null, h: i % 2 ? 40 : null });
+pts[11].h = null; pts.push({ t: 1796497630 + 12 * 184615, r: 80, c: 25, h: 41 });
 const rows = run({ test: { start: 1796497630 }, assess: {} }, { points: pts, total: 4000 }, doc, () => null, () => '—', null);
 const all = run({ test: { start: 1796497630 }, assess: {} }, { points: pts.map(p => ({ t: p.t, r: 80, c: 25, h: 40 })), total: 4000 }, doc, () => null, () => '—', null);
 let fails = 0;

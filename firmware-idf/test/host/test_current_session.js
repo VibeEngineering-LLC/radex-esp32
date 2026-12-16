@@ -127,7 +127,7 @@ t.push(['#293: 11 точек → "точек" (искл. 11-14)', jSave.journalS
 
   // Сценарий 7: boardSeriesFrom
   const bsSrc = src.match(/function boardSeriesFrom\([\s\S]*?\n}/)[0];
-  const bs = whole => new Function('multiWholeHistory', bsSrc + '; return boardSeriesFrom;')(whole);
+  const bs = whole => new Function('multiWholeHistory', 'ownStartOf', bsSrc + '; return boardSeriesFrom;')(whole, () => 0);
   const csSession = {from: 1789000000, label: 'сеанс прибора'};
   t.push(['boardSeriesFrom сеанс, whole=false', bs(false)(csSession) === 1789000000]);
   t.push(['boardSeriesFrom сеанс, whole=true', bs(true)(csSession) === 0]);
@@ -137,6 +137,16 @@ t.push(['#293: 11 точек → "точек" (искл. 11-14)', jSave.journalS
   // Сценарий 8: в HTML есть кнопка data-span="session"
   t.push(['кнопка data-span="session"', src.includes('data-span="session"')]);
 }
+// начало оценки выбирает пользователь
+const avf = fn('astartViewFrom'), apd = fn('astartParseDate');
+const brd = {seriesName: 'текущая сессия', fromMin: 1789000000};
+t.push(['оценка вида: выбора нет — не считается', avf({verdict: 'unset', choice: 'none'}, brd, 'сеанс прибора') === -1 && avf(null, brd, 'вся история платы') === -1]);
+t.push(['оценка вида: выбран сеанс', avf({choice: 'session', choice_from: 1789000000}, brd, 'сеанс прибора') === 1789000000]);
+t.push(['оценка вида: своя дата позже сеанса', avf({choice: 'own', choice_from: 1789500000}, brd, 'сеанс прибора') === 1789500000]);
+t.push(['оценка вида: идущий замер без выбора — как раньше', avf(null, brd, 'текущий замер') === 1789000000 && avf(null, {seriesName: 'идущий замер x', fromMin: 7}, 'сеанс прибора') === 7]);
+t.push(['своя дата: разбор и запрет будущего', apd('2026-09-01', now + 1e8) === Math.floor(new Date('2026-09-01T00:00').getTime() / 1000) && apd('2999-01-01', now) === 0 && apd('', now) === 0]);
+t.push(['страница: блок вопроса и поле даты', src.includes('id="astart-date"') && src.includes('onclick="astartSave()"')]);
+t.push(['страница: applyAssess прячет оценку без выбора', /if \(a\.verdict === 'unset'\) \{ updateAnnualCard\(a\);/.test(src)]);
 for (const [name, ok] of t) { if (!ok) fail++; console.log(`${ok ? 'GREEN' : 'RED  '} ${name}`); }
 console.log(`итого (js): красных ${fail} из ${cases.length + 1 + t.length}`);
 process.exit(fail);

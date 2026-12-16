@@ -207,6 +207,69 @@ static inline int hist_range_emit(FILE *f, char *line, size_t lsz,
     return ferror(f) ? -2 : sent;
 }
 
+/* ── USB: те же два прохода по готовым строкам (без CSV); next возвращает false в конце, ошибок чтения нет ── */
+typedef bool (*hout_next_fn)(void *src, radon_row_t *out);
+
+static inline int hist_range_count_it(hout_next_fn next, void *src,
+                                      long long from, long long to,
+                                      long *total)
+{
+    int rows = 0;
+    long t = 0;
+    radon_row_t row;
+    while (next(src, &row)) {
+        if (row.ts >= from && (to == 0 || row.ts <= to)) {
+            rows++;
+            t += (long)row.w;
+        }
+    }
+    *total = t;
+    return rows;
+}
+
+static inline int hist_range_emit_it(hout_next_fn next, void *src,
+                                     long long from, long long to,
+                                     int max, int rows, long total, int step,
+                                     hout_t *o, char *pt, size_t ptsz)
+{
+    int n = snprintf(pt, ptsz, "{\"total\":%ld,\"rows\":%d,\"step\":%d,\"points\":[", total, rows, step);
+    if (n < 0 || (size_t)n >= ptsz) return -1;
+    if (hout_put(o, pt, (size_t)n) != 0) return -1;
+
+    int count = 0;
+    int sent = 0;
+    int send_first = 1;
+    radon_row_t row;
+
+    while (next(src, &row)) {
+        if (sent >= rows) break;
+
+        long long ts = (long long)row.ts;
+        if (!(ts >= from && (to == 0 || ts <= to))) continue;
+
+        if (rows > max && count % step != 0 && count != 0 && count != rows - 1) {
+            count++;
+            continue;
+        }
+        if (count == 0 || send_first) {
+            send_first = 0;
+        } else if (rows > max && count % step != 0) {
+            count++;
+            continue;
+        }
+
+        pt[0] = ',';
+        int pl = hist_range_point(pt + 1, ptsz - 1, &row);
+        if (pl < 0 || (size_t)pl >= ptsz - 1) return -1;
+        if (hout_put(o, sent > 0 ? pt : pt + 1, (size_t)pl + (sent > 0 ? 1 : 0)) != 0) return -1;
+
+        sent++;
+        count++;
+    }
+
+    if (o->err) return -1;
+    return sent;
+}
 /* ── хвост + flush ── */
 static inline int hist_range_tail(hout_t *o, char *pt, size_t ptsz, int sent)
 {

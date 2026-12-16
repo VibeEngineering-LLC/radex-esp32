@@ -33,6 +33,8 @@ bool xh_last(xh_row_t *out)
 FILE *xh_open(int64_t from, int64_t to)
 { (void)from; (void)to; return NULL; }
 
+bool xh_it_next(void *it, radon_row_t *out) { (void)it; (void)out; return false; }
+
 bool xh_imp_begin(void) { return false; }
 
 bool xh_imp_active(void) { return false; }

@@ -12,6 +12,7 @@
 #include "xh.h"
 #include "xlog.h"
 #include "radon_stats.h"
+#include "xh_it.h"
 
 static const char *TAG = "xh";
 
@@ -215,6 +216,17 @@ FILE *xh_open(int64_t from, int64_t to)
         return NULL;
     }
     return f;
+}
+
+/* строки без CSV — для range/assess/stats (xh_it.h) */
+bool xh_it_next(void *it, radon_row_t *out)
+{
+    xh_lock();
+    const xh_row_t *p = xhs_row((xhs_t *)it, &s_c, radon_stats_generation());
+    xh_row_t x = p ? *p : (xh_row_t){0};
+    xh_unlock();
+    if (p) xhc_to_row(&x, out);
+    return p != NULL;
 }
 
 /* ── stats ── */

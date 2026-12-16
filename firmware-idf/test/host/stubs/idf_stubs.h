@@ -259,13 +259,21 @@ static inline esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
     return ESP_ERR_NVS_NOT_FOUND;
 }
 
+/* хранится один блоб — первый замер списка rtests (ключ t00); остальные ключи отсутствуют */
+static char STUB_T00[128] __attribute__((unused));
+static size_t STUB_T00_LEN __attribute__((unused));
+
 static inline esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
-    (void)h; (void)key; (void)out; (void)len;
-    return ESP_ERR_NVS_NOT_FOUND;
+    (void)h;
+    if (strcmp(key, "t00") != 0 || STUB_T00_LEN == 0) return ESP_ERR_NVS_NOT_FOUND;
+    memcpy(out, STUB_T00, STUB_T00_LEN);
+    *len = STUB_T00_LEN;
+    return ESP_OK;
 }
 
 static inline esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len) {
-    (void)h; (void)key; (void)v; (void)len;
+    (void)h;
+    if (strcmp(key, "t00") == 0 && len <= sizeof STUB_T00) { memcpy(STUB_T00, v, len); STUB_T00_LEN = len; }
     return ESP_OK;
 }
 

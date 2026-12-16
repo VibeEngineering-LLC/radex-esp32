@@ -637,6 +637,7 @@ int xh_tests_list_json(char *buf, size_t len, int64_t active)
         xh_lock();
         uint32_t lb = xhc_lb(&s_c, lo);
         uint32_t ub = xhc_ub(&s_c, hi);
+        if (ub < lb) ub = lb;   /* конец замера раньше начала (часы платы ушли назад) — точек нет */
         points = ub - lb;
         if (points >= 2)
             span = s_c.r[ub - 1].ts - s_c.r[lb].ts;
@@ -700,6 +701,7 @@ int xh_test_points_json(int64_t start, char *buf, size_t len)
     xh_lock();
     uint32_t lb = xhc_lb(&s_c, lo);
     uint32_t ub = xhc_ub(&s_c, hi);
+    if (ub < lb) ub = lb;
     uint32_t rows = ub - lb;
 
     need = snprintf(buf + pos, len - pos, "{\"total\":%lu", (unsigned long)rows);

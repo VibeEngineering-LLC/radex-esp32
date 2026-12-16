@@ -252,6 +252,20 @@ int main(void)
 
     t_assess_choice_usb();   /* перенос прежнего t_assess_choice из test_rs_behav.c (там он нигде не собирался) */
 
+    /* замер с концом раньше начала (часы платы ушли назад): ноль точек, а не чтение за концом копии */
+    int64_t ts0 = s_c.r[500].ts, ts1 = s_c.r[520].ts;
+    stub_nvs_clear();
+    t_ast_len = 0;
+    CHECK(xh_test_close(ts0, ts1), "О-5 контроль: замер записан");
+    xh_tests_list_json(j, sizeof j, 0);
+    CHECK(strstr(j, "\"points\":21,") != NULL, "О-5 контроль: прямое окно - 21 точка");
+    CHECK(xh_test_close(ts0, ts0 - 6000), "О-5: замер с концом раньше начала записан");
+    xh_tests_list_json(j, sizeof j, 0);
+    CHECK(strstr(j, "\"points\":0,\"span_sec\":0,") != NULL, "О-5: в списке ноль точек");
+    fflush(stdout);
+    xh_test_points_json(ts0, j, sizeof j);
+    CHECK(strcmp(j, "{\"total\":0,\"step\":1,\"points\":[],\"n\":0}") == 0, "О-5: график пуст");
+
     printf("test_rc15_usb: %d fail(s)\n", fails);
     return fails;
 }

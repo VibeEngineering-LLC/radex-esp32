@@ -8,6 +8,7 @@
 #include "xlog_rec.h"
 #include "hist_merge.h"
 #include "dev_clock.h"
+#include "xh_fast.h"
 
 typedef struct {
     uint32_t ts;      /* @0 unix time */
@@ -20,7 +21,7 @@ typedef struct {
 } xh_row_t;
 typedef char xh_row_size_check[(sizeof(xh_row_t) == 20) ? 1 : -1];
 typedef struct { xh_row_t *r; uint32_t n; uint32_t cap; uint32_t pend; } xhc_t;   /* pend — В6: строки пакета за n */
-typedef struct { int64_t from, to; uint32_t gen; uint32_t i; uint32_t last_ts; uint8_t hdr, any, pos_ok; } xhs_t;
+typedef struct { int64_t from, to; uint32_t gen; uint32_t i; uint32_t last_ts; uint8_t hdr, any, pos_ok; xhf_day_t day; } xhs_t;
 
 /* ---- binary search ---- */
 
@@ -210,6 +211,16 @@ static inline int xhc_fmt(char *b, size_t n, const xh_row_t *x) {
     return hist_row_fmt(b, n, &a, 1u, &tl);
 }
 
+/* та же строка без printf и без mktime на строку; что не берёт быстрый путь — прежним xhc_fmt */
+static inline int xhc_fmt_c(xhf_day_t *c, char *b, size_t n, const xh_row_t *x) {
+    bool dev = (x->src == 'a');
+    if ((dev || x->src == 'i') && x->t10 != XLOG_T10_NONE && x->rh != XLOG_RH_NONE) {
+        int len = xhf_row(b, n, x->ts, x->oa, x->avg, x->t10, x->rh, dev, dev ? xhf_dev_epoch(c, x->t2000) : 0, x->src);
+        if (len > 0) return len;
+    }
+    return xhc_fmt(b, n, x);
+}
+
 /* ---- CSV stream cursor ---- */
 
 static inline void xhs_init(xhs_t *s, int64_t from, int64_t to) {
@@ -246,7 +257,7 @@ static inline int xhs_next(xhs_t *s, const xhc_t *c, uint32_t gen, char *b, size
         s->i++;
         s->last_ts = x->ts;
         s->any = 1;
-        int len = xhc_fmt(b, n, x);
+        int len = xhc_fmt_c(&s->day, b, n, x);
         if (len <= 0 || (size_t)len >= n) continue; /* skip malformed */
         return len;
     }

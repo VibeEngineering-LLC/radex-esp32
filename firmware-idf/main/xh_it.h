@@ -11,6 +11,8 @@
 /* Округление до 2 знаков после точки (эмуляция %.2f без текста) */
 static inline float xh_r2(float x)
 {
+    float y;
+    if (xhf_r2(x, &y)) return y;   /* целочисленно: double на ESP32-S3 программный, ~10 мкс на значение */
     if (!isfinite(x) || fabsf(x) >= 131072.0f)
         return x;
     double s = (double)x * 100.0;

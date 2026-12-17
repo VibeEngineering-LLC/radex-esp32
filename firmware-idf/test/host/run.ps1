@@ -40,6 +40,7 @@ t tvg "" test/host/test_v145_gate.c
 t tha "" test/host/test_hist_agg.c
 t tds "" test/host/test_dev_session.c
 t tot "" test/host/test_ota_check.c
+t txf "" test/host/test_xh_fast.c main/hist_merge.c -O2
 t trb "" test/host/test_hist_rebase.c main/hist_merge.c
 t tsp "" test/host/test_hist_spiffs.c main/hist_merge.c
 t trw "" test/host/test_hist_row.c main/hist_merge.c
